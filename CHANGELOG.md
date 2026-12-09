@@ -3,6 +3,23 @@
 All notable changes to this project are documented in this file. The format follows
 Keep a Changelog, and the project follows Semantic Versioning.
 
+## [0.1.1] - 2026-12-09
+
+### Changed
+
+- The README demo is a new, honest recording: the user side is scripted in the browser (real
+  gestures, real time); the agent side is two real agent sessions, one that reads the request in
+  the board file, erases it and draws inside the user's rectangle, then one that answers the
+  user's note ("make the roof a triangle") by redrawing the roof. Agent time is sped up 2× and
+  labelled as such on screen and under the image.
+- `scripts/demo-record.mjs` records the user side, round by round, and waits for each agent
+  session; `scripts/demo-encode.mjs` builds the video and the GIF with a speed badge per segment.
+
+### Removed
+
+- `scripts/demo-gif.mjs` and its `gifenc` development dependency: the previous demo replayed
+  scripted edits.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

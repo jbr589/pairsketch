@@ -10,7 +10,13 @@ shows it in the browser and writes the human's edits back to the same file. An a
 a text editor) edits the file; the browser follows within a second. No plugin, no MCP server, no
 protocol to learn: the file is the canvas.
 
-![A board in the browser while an agent edits its file](docs/demo.gif)
+![A user draws a rectangle and writes "draw me something" in it; an agent reads the request in the file, erases it and draws a scene inside the rectangle; the user then leaves a note, "make the roof a triangle", and a second agent session redraws the roof](docs/demo.gif)
+
+*The user side is scripted in the browser (Playwright, real gestures, real time). The agent side
+is two real agent sessions, each given only the board file path and this documentation: the
+first draws, the second answers the user's note. Both, and the short pause between the two
+requests, are sped up 2× (about 71 seconds shown in 35). Nothing is pre-drawn; the clock shows
+the real elapsed time.*
 
 ## Install
 
