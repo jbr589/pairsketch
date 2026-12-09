@@ -1,0 +1,49 @@
+{
+  "elements": [
+    {
+      "id": "r",
+      "type": "rectangle",
+      "x": 10,
+      "y": 20,
+      "width": 100,
+      "height": 50,
+      "angle": 0,
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#a5d8ff",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "opacity": 100,
+      "roundness": {
+        "type": 3
+      },
+      "isDeleted": false,
+      "index": "a0"
+    },
+    {
+      "id": "t",
+      "type": "text",
+      "x": 20,
+      "y": 30,
+      "width": 80,
+      "height": 25,
+      "angle": 0,
+      "text": "probe & co",
+      "fontSize": 20,
+      "fontFamily": 5,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "opacity": 100,
+      "isDeleted": false,
+      "index": "a1",
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null
+    }
+  ],
+  "appState": {
+    "name": "Probe"
+  },
+  "files": {}
+}

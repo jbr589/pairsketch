@@ -1,0 +1,69 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "pairsketch",
+  "elements": [
+    {
+      "id": "box-api",
+      "type": "rectangle",
+      "x": 0,
+      "y": 0,
+      "width": 160,
+      "height": 60,
+      "index": "a0",
+      "version": 2,
+      "versionNonce": 11,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "id": "label-api",
+          "type": "text"
+        }
+      ],
+      "customData": {
+        "note": "kept"
+      }
+    },
+    {
+      "id": "label-api",
+      "type": "text",
+      "x": 10,
+      "y": 10,
+      "width": 140,
+      "height": 25,
+      "text": "API",
+      "fontSize": 20,
+      "containerId": "box-api",
+      "index": "a1",
+      "version": 1,
+      "versionNonce": 12,
+      "isDeleted": false,
+      "boundElements": null
+    },
+    {
+      "id": "sticky-1",
+      "type": "sticky-note",
+      "x": 300,
+      "y": 0,
+      "color": "yellow",
+      "futureField": {
+        "deep": [
+          1,
+          2,
+          3
+        ]
+      },
+      "index": "a2",
+      "version": 1,
+      "versionNonce": 13,
+      "isDeleted": false
+    }
+  ],
+  "appState": {
+    "name": "Demo",
+    "viewBackgroundColor": "#ffffff",
+    "gridSize": null,
+    "pairsketchRevision": 3
+  },
+  "files": {}
+}

@@ -1,0 +1,16 @@
+/* "Normal" text: the family is not embedded, so it is drawn with a sans-serif font of the system. */
+@font-face { font-family: "Liberation Sans"; src: local("Liberation Sans"), local("Helvetica"), local("Arial"), local("Arimo"); }
+
+html, body, #root { height: 100%; margin: 0; }
+body { font-family: system-ui, sans-serif; color: #1b1b1f; background: #fff; }
+
+.replay { display: flex; flex-direction: column; height: 100%; }
+.replay-intro { margin: 0; padding: .5rem .8rem; font-size: .95rem; }
+.replay-bar { display: flex; align-items: center; gap: .8rem; padding: .4rem .8rem; border-bottom: 1px solid #d8d8de; }
+.replay-bar button { padding: .35rem .9rem; font: inherit; border: 1px solid #3b3bd1; border-radius: .35rem;
+  color: #3b3bd1; background: #fff; cursor: pointer; min-width: 5.5rem; }
+.replay-bar input[type="range"] { flex: 1; min-width: 0; }
+.replay-count { font-size: .85rem; color: #6b6b76; font-variant-numeric: tabular-nums; }
+.replay-canvas { position: relative; flex: 1; min-height: 0; }
+.replay-canvas > .excalidraw-host { position: absolute; inset: 0; }
+.replay-problem { padding: 1rem; color: #b3261e; }

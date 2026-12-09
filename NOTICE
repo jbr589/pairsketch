@@ -1,0 +1,29 @@
+pairsketch — Copyright 2026 Joffray Braga
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by third parties. Their notices follow.
+
+Precompiled application. The published package ships the browser application precompiled in
+`dist/app/`. It embeds Excalidraw, React and their dependencies, each under its own licence
+(mostly the MIT licence). Their copyright lines and licence texts are reproduced as is in
+`dist/app/THIRD_PARTY_LICENSES.md`, which ships with the package. The replay page carries its own
+list in `dist/replay/THIRD_PARTY_LICENSES.md` (built in this repository; not part of the package).
+
+Fonts. The font files embedded in the application are distributed under the SIL Open Font License
+1.1 or the MIT licence, family by family: Assistant, Cascadia Code, Excalifont, Lilita One, Nunito
+and Virgil (SIL Open Font License 1.1) and Comic Shanns (MIT License). In the repository,
+`app/FONT-LICENSES.md` lists the families and their upstream projects and
+`app/FONT-LICENSE-TEXTS.md` gives the copyright line and the full licence text of each family; the same texts are copied into the
+`THIRD_PARTY_LICENSES.md` file that each build writes next to the page. Two families are not
+embedded: Xiaolai (Chinese, Japanese and Korean text) and Liberation Sans (the "Normal" family);
+text set in them falls back to the fonts of the system.
+
+Public-domain code. The ordering keys of scene elements follow the "fractional indexing" scheme
+(`fractional-indexing` 3.2.0 by Rocicorp, released under the Creative Commons CC0 1.0 Universal
+dedication). The package rewrites the algorithm in `src/scene/fractional-index.mjs`; the library
+itself is also embedded in the precompiled application, and its dedication text is in
+`dist/app/THIRD_PARTY_LICENSES.md`.
+
+Development tools. TypeScript, Vite, Playwright and the other build and test tools are used to
+build and check this repository; they are not part of the published package.

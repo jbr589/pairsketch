@@ -1,0 +1,71 @@
+{
+    "elements": [
+        {
+            "versionNonce": 5011,
+            "isDeleted": false,
+            "id": "box-api",
+            "fillStyle": "solid",
+            "strokeWidth": 2,
+            "strokeStyle": "solid",
+            "roughness": 1,
+            "opacity": 100,
+            "angle": 0,
+            "x": 60,
+            "y": 80,
+            "strokeColor": "#1e1e1e",
+            "backgroundColor": "transparent",
+            "width": 140,
+            "height": 70,
+            "seed": 11,
+            "groupIds": [],
+            "frameId": null,
+            "roundness": {
+                "type": 3
+            },
+            "boundElements": null,
+            "updated": 1700000000000,
+            "link": null,
+            "locked": false,
+            "index": "a0",
+            "type": "rectangle",
+            "version": 1
+        },
+        {
+            "versionNonce": 5012,
+            "isDeleted": false,
+            "id": "box-db",
+            "fillStyle": "solid",
+            "strokeWidth": 2,
+            "strokeStyle": "solid",
+            "roughness": 1,
+            "opacity": 100,
+            "angle": 0,
+            "x": 60,
+            "y": 220,
+            "strokeColor": "#1e1e1e",
+            "backgroundColor": "transparent",
+            "width": 140,
+            "height": 70,
+            "seed": 12,
+            "groupIds": [],
+            "frameId": null,
+            "roundness": {
+                "type": 3
+            },
+            "boundElements": null,
+            "updated": 1700000000000,
+            "link": null,
+            "locked": false,
+            "index": "a1",
+            "type": "rectangle",
+            "version": 1
+        }
+    ],
+    "files": {},
+    "appState": {
+        "viewBackgroundColor": "#ffffff"
+    },
+    "source": "pairsketch",
+    "version": 2,
+    "type": "excalidraw"
+}
