@@ -3,6 +3,7 @@
 
 import { diagnostic, ELEMENT_TYPES, serializeScene } from './scene.mjs';
 import { fractionalIndexError } from './fractional-index.mjs';
+import { SCHEME_NOISE } from './links.mjs';
 
 /** @typedef {import('./scene.mjs').Diagnostic} Diagnostic */
 
@@ -191,11 +192,6 @@ function lintTextWidth(element, byId, out) {
   }
 }
 
-/**
- * Characters a browser drops or ignores while it reads the scheme of a link: control and
- * white space characters, zero-width and invisible format characters.
- */
-const SCHEME_NOISE = /[\s\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g;
 const UNSAFE_LINK = /^(javascript|data|vbscript):/i;
 
 /** @param {string} link */

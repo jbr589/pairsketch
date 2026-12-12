@@ -113,7 +113,9 @@ The server is a local tool, and it is built as if a hostile web page were open i
   refused for reading and writing; writes are atomic (temporary file, then rename).
 - **Hostile content.** A scene written by an agent under prompt injection is data: links with
   `javascript:`, `data:` or `vbscript:` schemes (even disguised with control, white-space or
-  zero-width characters) are a lint error, and `iframe` elements are not supported at all, whatever
+  zero-width characters) are a lint error, and the server only lets `http`, `https` and `mailto`
+  links (or scheme-less ones) reach a browser or the file from a browser; any other link is
+  cleared, with a WARN line. `iframe` elements are not supported at all, whatever
   their content: each live one is a lint error (`element/unsafe-frame`), the server drops it from every
   update it receives and never sends one to a browser, and the browser application drops it from
   every scene it receives and from every paste, and never sends one (a drop never adds one). An `iframe` an agent wrote straight into the

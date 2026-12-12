@@ -9,6 +9,7 @@ import {
   emptyScene,
   filterClientAppState,
   filterDiskAppState,
+  isAllowedLink,
   keepMissing,
   parseScene,
   pruneDanglingBindings,
@@ -27,6 +28,9 @@ import {
 
 /** True for an `iframe` element, whatever its content: pairsketch forbids them all. @param {any} element */
 const isFrame = (element) => isObject(element) && element['type'] === 'iframe';
+
+/** True when an element `link` is a string whose scheme is not http, https or mailto. @param {any} element */
+const hasDisallowedLink = (element) => typeof element['link'] === 'string' && !isAllowedLink(element['link']);
 
 /** Throttle between the first `update` of a burst and the write. */
 const WRITE_DELAY_MS = 120;
@@ -151,15 +155,30 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
 
   /**
    * Every scene sent to a client goes through here: `iframe` elements are not supported, so
-   * none is ever sent, whatever the file holds. The file itself is not rewritten for this: an
-   * iframe an agent wrote stays in it, untouched, until its author removes it.
+   * none is ever sent, and a link whose scheme is not allowed is sent with `link: null`,
+   * whatever the file holds. The file itself is never rewritten for either: an iframe or a
+   * disallowed link an agent wrote stays in it, untouched, until its author removes it.
    * @param {Board} board
    * @param {any[]} elements
    */
-  function withoutFrames(board, elements) {
-    const shown = elements.filter((element) => !isFrame(element));
+  function forClients(board, elements) {
+    /** @type {any[]} */
+    const shown = [];
+    let linkCleared = false;
+    for (const element of elements) {
+      if (isFrame(element)) continue;
+      if (hasDisallowedLink(element)) {
+        linkCleared = true;
+        shown.push({ ...element, link: null });
+      } else {
+        shown.push(element);
+      }
+    }
     if (shown.length !== elements.length) {
       warnOnce(board, 'WARN iframe elements are not supported: the frame element(s) in the file are never sent to clients');
+    }
+    if (linkCleared) {
+      warnOnce(board, 'WARN element link(s) in the file cleared: only http, https and mailto links are sent to clients');
     }
     return shown;
   }
@@ -171,7 +190,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       type: 'scene',
       slug: board.slug,
       source,
-      elements: withoutFrames(board, memory.elements),
+      elements: forClients(board, memory.elements),
       appState: { ...memory.appState, pairsketchRevision: memory.revision },
       // The initial state of the lock rides on the scene a client gets when it connects.
       ...(source === 'connect' ? { locked } : {}),
@@ -532,10 +551,24 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       if (!board || !client.subscriptions.has(slug)) return { code: 'bad-message', message: 'not subscribed to this board' };
       const identified = elements.filter((element) => isObject(element) && typeof element['id'] === 'string' && element['id'].length > 0);
       if (identified.length !== elements.length) warnOnce(board, `${elements.length - identified.length} client element(s) without an id ignored`);
-      const usable = identified.filter((element) => !isFrame(element));
+      /** @type {any[]} */
+      const usable = [];
+      let linkCleared = false;
+      for (const element of identified) {
+        if (isFrame(element)) continue;
+        if (hasDisallowedLink(element)) {
+          linkCleared = true;
+          usable.push({ ...element, link: null });
+        } else {
+          usable.push(element);
+        }
+      }
       // One fixed line per board: the ids are client-controlled, so they are neither
       // logged nor remembered (the once-only set would otherwise grow without bound).
       if (usable.length !== identified.length) warnOnce(board, 'WARN frame element(s) from a client ignored: iframe elements are not supported');
+      // One fixed line per board: the link is client-controlled, so it is neither logged nor
+      // remembered.
+      if (linkCleared) warnOnce(board, 'WARN element link(s) from a client cleared: only http, https and mailto links are allowed');
       const pending = board.pending ?? { elements: [], appState: {}, senders: new Set() };
       pending.elements = reconcileElements(pending.elements, usable);
       pending.appState = { ...pending.appState, ...cleanClientAppState(board, appState) };

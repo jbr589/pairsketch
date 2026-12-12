@@ -19,4 +19,5 @@ export {
   repairIndices,
 } from './merge.mjs';
 export { lintScene } from './lint.mjs';
+export { isAllowedLink } from './links.mjs';
 export { generateKeyBetween, generateNKeysBetween, fractionalIndexError } from './fractional-index.mjs';
