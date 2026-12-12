@@ -12,6 +12,7 @@ import {
   sha256,
   test,
   waitFor,
+  waitForStableFile,
 } from './helpers';
 
 const lockButton = (page: Page) => page.getByRole('button', { name: /^lock board$/i });
@@ -59,6 +60,13 @@ test.describe('merge and lock', () => {
     await drawRectangle(page, [600, 300], [720, 380]);
     await waitFor('the first human rectangle reaches the file', () => board.load().elements.length === 3);
     await expectElementCount(root, 3);
+
+    // A drawing fires several onChange events; the client debounces them (SEND_DELAY_MS=100)
+    // so a later copy of the same rectangle can leave after the first one was already written
+    // (the server writes each burst 120 ms after it arrives). Locking only stops *future*
+    // sends, so wait for the file to settle before locking: otherwise that in-flight update
+    // is merged with the agent's edit below and the server rewrites the file while locked.
+    await waitForStableFile(board, 500);
 
     // Lock through the interface.
     await lockButton(page).click();

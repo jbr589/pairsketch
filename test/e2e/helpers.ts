@@ -204,6 +204,38 @@ export class BoardFile {
   }
 }
 
+/**
+ * Waits until the board file stops changing for `stableMs` in a row, polling its
+ * fingerprint (bytes, mtime, size and inode). It returns as soon as the file is
+ * quiescent instead of sleeping a fixed amount: every observed change restarts the
+ * window, so it never outlives the actual writes.
+ */
+export async function waitForStableFile(
+  board: BoardFile,
+  stableMs: number,
+  timeoutMs = 8_000,
+): Promise<void> {
+  const started = Date.now();
+  let last = board.fingerprint();
+  let lastChangeAt = started;
+  while (Date.now() - started < timeoutMs) {
+    await sleep(50);
+    const current = board.fingerprint();
+    const same =
+      current.sha === last.sha &&
+      current.mtimeMs === last.mtimeMs &&
+      current.ino === last.ino &&
+      current.size === last.size;
+    if (!same) {
+      last = current;
+      lastChangeAt = Date.now();
+      continue;
+    }
+    if (Date.now() - lastChangeAt >= stableMs) return;
+  }
+  throw new Error(`the board file never stayed unchanged for ${stableMs} ms within ${timeoutMs} ms`);
+}
+
 // ---------------------------------------------------------------------------
 // Server process
 // ---------------------------------------------------------------------------
