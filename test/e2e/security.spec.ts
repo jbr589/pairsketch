@@ -80,7 +80,14 @@ test.describe('origin, CSP and token', () => {
     expect(sockets.length, 'the app must open a WebSocket to the server').toBeGreaterThan(0);
     const violations = await page.evaluate(() => (window as unknown as { __cspViolations: string[] }).__cspViolations);
     expect(violations, 'CSP violations').toEqual([]);
-    expect(consoleErrors, 'console errors').toEqual([]);
+    // Chromium deprecates `unload`; the bundled Excalidraw library registers an `unload`
+    // listener, so a recent headless shell logs this Permissions-Policy violation against the
+    // document. It is not an error from pairsketch: drop exactly this message and keep failing
+    // on any other console error. Foreign requests and CSP violations stay strict above.
+    const unexpectedConsoleErrors = consoleErrors.filter(
+      (message) => message !== 'Permissions policy violation: unload is not allowed in this document.',
+    );
+    expect(unexpectedConsoleErrors, 'console errors').toEqual([]);
   });
 
   test('E10 the token in the URL fragment opens the board and is removed from the URL; a wrong token shows nothing', async ({
