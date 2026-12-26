@@ -4,9 +4,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
-  link, lstat, open, readdir, rename, unlink,
+  link, lstat, mkdir, open, readdir, rename, unlink,
 } from 'node:fs/promises';
 import path from 'node:path';
+import {
+  decodeDataUrl, embeddedFile, imageProblem, isImageName, MAX_IMAGE_BYTES,
+} from '../scene/index.mjs';
 import { BOARD_EXTENSION, SLUG_PATTERN } from './guards.mjs';
 
 /** A board file larger than this is refused (it could not travel over the socket anyway). */
@@ -94,6 +97,13 @@ export async function probeSignature(abs) {
   }
 }
 
+/**
+ * Whether a board is there: a regular file, not a link.
+ * @param {string} abs
+ * @returns {Promise<boolean>}
+ */
+export const isBoardFile = (abs) => lstat(abs).then((entry) => entry.isFile(), () => false);
+
 /** @param {string} abs */
 const temporaryPathFor = (abs) => path.join(path.dirname(abs), `.${path.basename(abs)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
 
@@ -136,12 +146,13 @@ export async function writeBoardAtomic(abs, text) {
 }
 
 /**
- * Creates a board file that must not exist yet. Returns false when it exists.
+ * Creates a file (a board, a picture) that must not exist yet, whole or not at all. Returns
+ * false when it exists.
  * @param {string} abs
- * @param {string} text
+ * @param {string | Uint8Array} text
  * @returns {Promise<boolean>}
  */
-export async function createBoardExclusive(abs, text) {
+export async function createExclusive(abs, text) {
   const temporary = temporaryPathFor(abs);
   try {
     const handle = await open(temporary, 'wx', 0o644);
@@ -176,6 +187,157 @@ export async function createBoardExclusive(abs, text) {
   } finally {
     await unlink(temporary).catch(() => {});
   }
+}
+
+/**
+ * @typedef {{ ok: true, bytes: Buffer }
+ *   | { ok: false, reason: 'missing' | 'refused' | 'too-large' | 'error', detail: string }} ImageRead
+ */
+
+/**
+ * Whether the folder of the pictures of a board can be used: a real directory, never a link.
+ * @param {string} folder
+ * @returns {Promise<{ ok: true } | { ok: false, reason: 'missing' | 'refused' | 'error', detail: string }>}
+ */
+export async function checkImagesFolder(folder) {
+  try {
+    const entry = await lstat(folder);
+    if (entry.isDirectory()) return { ok: true };
+    return { ok: false, reason: 'refused', detail: entry.isSymbolicLink() ? 'the folder is a symbolic link' : 'the folder is not a directory' };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/**
+ * Opens a picture of the folder without ever following a link, neither the folder nor the file.
+ * `O_NONBLOCK` keeps a named pipe from hanging the reader.
+ * @param {string} folder
+ * @param {string} name a name inside the rule
+ * @returns {Promise<{ ok: true, handle: import('node:fs/promises').FileHandle, size: number }
+ *   | { ok: false, reason: 'missing' | 'refused' | 'error', detail: string }>}
+ */
+async function openImage(folder, name) {
+  if (!isImageName(name)) return { ok: false, reason: 'missing', detail: 'not a picture name' };
+  const usable = await checkImagesFolder(folder);
+  if (!usable.ok) return usable;
+  /** @type {import('node:fs/promises').FileHandle | undefined} */
+  let handle;
+  try {
+    handle = await open(path.join(folder, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const stats = await handle.stat();
+    if (stats.isFile()) return { ok: true, handle, size: stats.size };
+    await handle.close();
+    return { ok: false, reason: 'refused', detail: 'not a regular file' };
+  } catch (error) {
+    await handle?.close().catch(() => {});
+    // A socket cannot be opened at all.
+    if (/** @type {any} */ (error)?.code === 'ENXIO') return { ok: false, reason: 'refused', detail: 'not a regular file' };
+    return failure(error);
+  }
+}
+
+/**
+ * Bytes of a picture of the folder, whatever they are: `imageProblem` judges them.
+ * @param {string} folder
+ * @param {string} name
+ * @returns {Promise<ImageRead>}
+ */
+export async function readImage(folder, name) {
+  const opened = await openImage(folder, name);
+  if (!opened.ok) return opened;
+  try {
+    if (opened.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'too-large', detail: 'larger than 4 MiB' };
+    return { ok: true, bytes: await opened.handle.readFile() };
+  } catch (error) {
+    return failure(error);
+  } finally {
+    await opened.handle.close().catch(() => {});
+  }
+}
+
+/**
+ * Where the picture of a `fileId` is, for the commands: the folder first, then the drawing.
+ * `unusable` is a picture of the folder that pairsketch does not show, with the reason.
+ * @param {string} folder
+ * @param {any} files `files` of the drawing
+ * @param {unknown} fileId
+ * @returns {Promise<{ where: 'folder', bytes: Buffer } | { where: 'inside', entry: Record<string, any> }
+ *   | { where: 'unusable', why: string } | { where: 'nowhere' }>}
+ */
+export async function findImage(folder, files, fileId) {
+  if (typeof fileId !== 'string') return { where: 'nowhere' };
+  const read = await readImage(folder, fileId);
+  if (read.ok) {
+    const why = imageProblem(read.bytes, fileId);
+    return why === null ? { where: 'folder', bytes: read.bytes } : { where: 'unusable', why };
+  }
+  if (read.reason !== 'missing') return { where: 'unusable', why: read.detail };
+  const entry = embeddedFile(files, fileId);
+  return entry === null ? { where: 'nowhere' } : { where: 'inside', entry };
+}
+
+/**
+ * Makes a picture of the folder count as changed now, so that `prune` leaves it to the element
+ * about to use it.
+ * @param {string} folder
+ * @param {string} name
+ * @returns {Promise<boolean>} false when there is no such picture
+ */
+export async function touchImage(folder, name) {
+  const opened = await openImage(folder, name);
+  if (!opened.ok) {
+    if (opened.reason !== 'error') return false;
+    throw Object.assign(new Error(`cannot open the picture (${opened.detail})`), { code: opened.detail });
+  }
+  const now = new Date();
+  await opened.handle.utimes(now, now).finally(() => opened.handle.close());
+  return true;
+}
+
+/**
+ * Puts a picture in the folder, which is created when needed. `same` when the name already has
+ * these bytes: the file then counts as changed now (see `touchImage`). `taken` when anything else
+ * has the name, a picture of `files` included.
+ * @param {string} folder
+ * @param {string} name a name inside the rule
+ * @param {Uint8Array} bytes
+ * @param {any} files `files` of the drawing
+ * @returns {Promise<'created' | 'same' | 'taken'>}
+ */
+export async function storeImage(folder, name, bytes, files) {
+  if (!isImageName(name)) throw new TypeError('not a picture name');
+  const inside = embeddedFile(files, name);
+  for (;;) {
+    const read = await readImage(folder, name);
+    if (read.ok) {
+      if (!read.bytes.equals(bytes)) return 'taken';
+      if (await touchImage(folder, name)) return 'same';
+    } else if (read.reason === 'error') {
+      throw Object.assign(new Error(`cannot read the picture (${read.detail})`), { code: read.detail });
+    } else if (read.reason !== 'missing') {
+      return 'taken';
+    } else {
+      if (inside !== null && !Buffer.from(bytes).equals(decodeDataUrl(inside['dataURL']) ?? new Uint8Array())) return 'taken';
+      await mkdir(folder).catch((error) => {
+        if (error?.code !== 'EEXIST') throw error;
+      });
+      if ((await checkImagesFolder(folder)).ok && await createExclusive(path.join(folder, name), bytes)) return 'created';
+    }
+  }
+}
+
+/**
+ * What the folder of the pictures holds: every entry but the hidden ones (temporary files).
+ * @param {string} folder a folder that `checkImagesFolder` accepts
+ * @returns {Promise<Array<{ name: string, isFile: boolean }>>}
+ */
+export async function listImages(folder) {
+  const entries = await readdir(folder, { withFileTypes: true });
+  return entries
+    .filter((entry) => !entry.name.startsWith('.'))
+    .map((entry) => ({ name: entry.name, isFile: entry.isFile() }))
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
 /**

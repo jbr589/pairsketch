@@ -11,6 +11,7 @@ export {
 export {
   pickWinner,
   reconcileElements,
+  placeByOrder,
   pruneDanglingBindings,
   tombstoneMissing,
   revisionStatus,
@@ -20,4 +21,17 @@ export {
 } from './merge.mjs';
 export { lintScene } from './lint.mjs';
 export { isAllowedLink } from './links.mjs';
+export {
+  MAX_IMAGE_BYTES,
+  decodeDataUrl,
+  embeddedFile,
+  extensionOfType,
+  imageNameOf,
+  imageProblem,
+  imageTypeOfName,
+  inspectImage,
+  isImageName,
+  liveImages,
+  usedImages,
+} from './images.mjs';
 export { generateKeyBetween, generateNKeysBetween, fractionalIndexError } from './fractional-index.mjs';

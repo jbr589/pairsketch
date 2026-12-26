@@ -99,3 +99,22 @@ export async function createBoard(slug: string, title: string): Promise<BoardEnt
   if (!response.ok) throw new HttpError(response.status);
   return (await response.json()) as BoardEntry;
 }
+
+const imageUrl = (slug: string, fileId: string): string => `/api/boards/${slug}/images/${encodeURIComponent(fileId)}`;
+
+/** The bytes that the server has for a `fileId`, or null when it has none it can show. */
+export async function fetchImage(slug: string, fileId: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer> | null> {
+  const response = await fetch(imageUrl(slug, fileId), { headers: authHeaders(), cache: 'no-store', signal });
+  return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
+}
+
+/** Puts a picture in the folder of a board. Resolves to the status of the answer. */
+export async function postImage(slug: string, fileId: string, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<number> {
+  const response = await fetch(imageUrl(slug, fileId), {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' },
+    body: bytes,
+    signal,
+  });
+  return response.status;
+}

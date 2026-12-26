@@ -4,16 +4,17 @@
 
 import { fileURLToPath } from 'node:url';
 
-const COMMANDS = new Set(['serve', 'new', 'add', 'lint', 'export']);
+const COMMANDS = new Set(['serve', 'new', 'add', 'lint', 'prune', 'export']);
 
 const USAGE = `usage: pairsketch <command> [options]
 
 commands:
   serve   serve a directory of scenes to the browser
   new     create an empty scene file
-  add     add a shape to a scene file
+  add     add a shape or an image to a scene file
   lint    check (or fix) scene files
-  export  export a scene as a flat SVG (--flat) or its history as frames (--frames)
+  prune   remove the image files that a scene no longer uses
+  export  export a scene as a flat SVG (--flat), its history as frames (--frames) or a complete copy (--full)
 `;
 
 /**

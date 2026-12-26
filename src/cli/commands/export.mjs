@@ -1,5 +1,6 @@
 // `pairsketch export --flat <file> [--out <file>] [--title <text>] [--desc <text>]`
 // `pairsketch export --frames <file> --out <json>`
+// `pairsketch export --full <file> [--out <file>]`
 //
 // A closed table of export modes, each loaded lazily: exactly one mode option is
 // required. Exit codes: 0 ok, 1 diagnostic or refusal (or a mode not implemented), 2 usage.
@@ -10,9 +11,10 @@ import { fileURLToPath } from 'node:url';
 const MODES = new Map([
   ['--flat', './export-flat.mjs'],
   ['--frames', './export-frames.mjs'],
+  ['--full', './export-full.mjs'],
 ]);
 
-const USAGE = 'usage: pairsketch export (--flat <file> [--out <file>] [--title <text>] [--desc <text>] | --frames <file> --out <json>)\n';
+const USAGE = 'usage: pairsketch export (--flat <file> [--out <file>] [--title <text>] [--desc <text>] | --frames <file> --out <json> | --full <file> [--out <file>])\n';
 
 /**
  * @param {string[]} argv

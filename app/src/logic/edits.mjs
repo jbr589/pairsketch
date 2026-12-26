@@ -1,5 +1,7 @@
 // Pure decisions of the browser application (no DOM, no Excalidraw, no network).
 
+import { placeByOrder } from '../../../src/scene/index.mjs';
+
 /**
  * @typedef {{ id: string, type?: string, version?: number, versionNonce?: number,
  *   isDeleted?: boolean, index?: string | null } & Record<string, any>} SceneElement
@@ -15,15 +17,7 @@
  * @returns {boolean}
  */
 export function hasUserEdits(lastApplied, current) {
-  /** @type {Map<string, SceneElement>} */
-  const known = new Map();
-  for (const element of lastApplied) known.set(element.id, element);
-  for (const element of current) {
-    const before = known.get(element.id);
-    if (before === undefined) return true;
-    if (before.version !== element.version || before.versionNonce !== element.versionNonce) return true;
-  }
-  return false;
+  return changedIds(new Map(lastApplied.map((element) => [element.id, element])), current).size > 0;
 }
 
 /**
@@ -42,38 +36,77 @@ function incomingWins(local, incoming) {
 }
 
 /**
+ * Ids of the elements that the user changed since the scene last applied or sent.
+ *
+ * @param {ReadonlyMap<string, SceneElement>} baseline version stamps of that scene, by id
+ * @param {readonly SceneElement[]} current
+ * @returns {Set<string>}
+ */
+export function changedIds(baseline, current) {
+  return new Set(current.filter((element) => {
+    const before = baseline.get(element.id);
+    return before === undefined || before.version !== element.version || before.versionNonce !== element.versionNonce;
+  }).map((element) => element.id));
+}
+
+/**
+ * Ids of the local elements that stay as they are when a scene arrives: those the scene lacks, on
+ * a `connect` scene only among the edits in `unsaved`, and the edits in `unsaved` that it holds in an
+ * older version. Anything else is what the server says, whatever its version: the editor may have
+ * given other order keys to elements that the user never touched.
+ *
+ * @param {readonly SceneElement[]} local
+ * @param {{ source: string, elements: readonly SceneElement[] }} incoming
+ * @param {ReadonlySet<string>} [unsaved] by default none on a `connect` scene, all of them on another
+ * @returns {Set<string>}
+ */
+export function keptIds(local, incoming, unsaved) {
+  const remote = incoming.source === 'remote';
+  const edited = unsaved ?? new Set(remote ? local.map(({ id }) => id) : []);
+  const incomingById = new Map(incoming.elements.map((element) => [element.id, element]));
+  return new Set(local.filter((element) => {
+    const theirs = incomingById.get(element.id);
+    if (theirs === undefined) return remote || edited.has(element.id);
+    return edited.has(element.id) && !incomingWins(element, theirs);
+  }).map((element) => element.id));
+}
+
+/**
  * Elements to show once a scene message has arrived.
  *
- * - `connect` (first scene, reconnection): the incoming list replaces the local one.
+ * - `connect` (first scene, reconnection): the incoming list replaces the local one, except for
+ *   the edits in `unsaved`, which the file never got.
  * - `remote` (the file changed): reconcile element by element; a local element the
- *   server has not seen yet is kept, and so is a local copy newer than the incoming one.
+ *   server has not seen yet is kept, and so is an edit in `unsaved` newer than the incoming copy.
+ *
+ * What the scene does not know, or has elsewhere in the stack, keeps its place in the local one:
+ * an image that is held back stays under what was drawn over it.
  *
  * The inputs are never mutated; the result holds copies of the incoming elements.
  *
  * @param {readonly SceneElement[]} local
  * @param {{ source: string, elements: readonly SceneElement[] }} incoming
+ * @param {ReadonlySet<string>} [unsaved] ids of the local edits that are not in the file (see `keptIds`)
  * @returns {SceneElement[]}
  */
-export function prepareIncoming(local, incoming) {
-  if (incoming.source !== 'remote') return incoming.elements.map((element) => structuredClone(element));
-
+export function prepareIncoming(local, incoming, unsaved) {
+  const kept = keptIds(local, incoming, unsaved);
   /** @type {Map<string, SceneElement>} */
-  const localById = new Map();
-  for (const element of local) localById.set(element.id, element);
+  const mine = new Map();
+  for (const element of local) if (kept.has(element.id)) mine.set(element.id, structuredClone(element));
 
-  /** @type {Set<string>} */
-  const seen = new Set();
   /** @type {SceneElement[]} */
   const merged = [];
   for (const element of incoming.elements) {
-    seen.add(element.id);
-    const mine = localById.get(element.id);
-    merged.push(structuredClone(mine !== undefined && !incomingWins(mine, element) ? mine : element));
+    const ours = mine.get(element.id);
+    if (ours === undefined) {
+      merged.push(structuredClone(element));
+    } else if (incoming.source === 'remote' || ours.index === element.index) {
+      merged.push(ours);
+      mine.delete(element.id);
+    }
   }
-  for (const element of local) {
-    if (!seen.has(element.id)) merged.push(structuredClone(element));
-  }
-  return sortByIndex(merged);
+  return placeByOrder(incoming.source === 'remote' ? sortByIndex(merged) : merged, [...mine.values()], local.map(({ id }) => id));
 }
 
 /**
@@ -107,11 +140,11 @@ export function shouldSendUpdate({ locked, hasUserEdits: edited }) {
 }
 
 /**
- * Drops from an outgoing update every image element the server did not announce (images do
- * not travel in this version) and every iframe element (never sent, whatever its content).
+ * Drops from an outgoing update every image element that may not go yet (see `imageStep`) and
+ * every iframe element (never sent, whatever its content).
  *
  * @param {readonly SceneElement[]} elements
- * @param {ReadonlySet<string>} knownIds ids the server already holds
+ * @param {ReadonlySet<string>} knownIds ids the server already holds, or whose picture it has
  * @returns {SceneElement[]}
  */
 export function filterOutgoing(elements, knownIds) {

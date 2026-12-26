@@ -38,7 +38,9 @@ the canvas**: you need no special tool, only a way to read and write files, plus
 8. **Size text for its font.** A text is about 0.72 x `fontSize` pixels wide per upper-case
    character and 0.64 x `fontSize` per other character. A shape holding a label must be wider
    than the label.
-9. **No images.** Do not add `image` elements or touch `files`.
+9. **Images are files beside the board.** The `fileId` of an `image` element is the name of its
+   file in `<dir>/<slug>.images/`: open that file to see the image. See "Images" below. Never
+   touch `files` in the drawing.
 10. **Create with the CLI, check with the linter.** Use `pairsketch add` to create shapes (it
     follows all the rules above) and run `pairsketch lint` after every batch of edits.
 
@@ -53,6 +55,8 @@ pairsketch add <slug> --dir ./boards diamond --id check-ok --label "Healthy?"
 pairsketch add <slug> --dir ./boards text --id note-1 --text "Draft" --x 0 --y 120
 pairsketch add <slug> --dir ./boards arrow --id arrow-api-cache --from box-api --to box-cache
 
+pairsketch add <slug> --dir ./boards image --id shot-login --file ./login.png --x 0 --y 200
+
 pairsketch lint ./boards                 # report (exits 0; 1 if a path cannot be read)
 pairsketch lint --check ./boards         # exit 1 if any error
 pairsketch lint --fix ./boards/plan.excalidraw   # repair the index rules only
@@ -60,6 +64,28 @@ pairsketch lint --fix ./boards/plan.excalidraw   # repair the index rules only
 
 Exit codes: 0 ok, 1 a diagnostic or a refusal (unknown slug or id, existing id), 2 usage.
 Use readable ids (`box-api`, `arrow-api-db`): you will refer to them again.
+
+## Images
+
+- **See one**: read its `fileId` in the board, `"fileId": "login-screen.png"`, then open
+  `<dir>/<slug>.images/login-screen.png` with your ordinary tools. When there is no such file, the
+  picture is inside the drawing, in `files`, under that id: the board comes from Excalidraw. To
+  read such a picture, decode its `dataURL` (base64) to a file outside the boards.
+- **Add one**: `pairsketch add <slug> --dir <dir> image --file <path>` copies the file and adds
+  the element (PNG, JPEG, WebP or GIF, 4 MiB at most, no SVG). By hand: put the file in the folder
+  first, then add the element with `"type": "image"`, `"fileId"` set to the file name,
+  `"status": "saved"`, `"scale": [1, 1]` and a size in the ratio of the picture. A file name is 1
+  to 100 letters, digits, `-` or `_`, the first one a letter or a digit, then `.png`, `.jpg`,
+  `.jpeg`, `.webp` or `.gif` in lower case.
+- **Change one**: a changed picture takes a **new file name**, and the element the new `fileId`.
+  Never write other bytes under a name in use: the open page keeps the picture it has for that
+  name.
+- **Check**: `pairsketch lint` tells when an image has no picture (`image/missing`) or one that
+  cannot be used (`image/unusable`).
+- **Remove one**: `"isDeleted": true` on the element; leave the file. `pairsketch prune <slug>
+  --dir <dir>` deletes the files that nothing uses: run it only when the human asks (`--dry-run`
+  lists them).
+- **Give one file with its images**: `pairsketch export --full <file> --out <copy>`.
 
 ## Example: a surgical edit
 
@@ -85,12 +111,14 @@ Widen the shape if the new label is longer than the old one (rule 8).
 ## What lint tells you
 
 `error` rules fail `--check`: `index/*` (order keys: missing, malformed, duplicate, unsorted;
-`--fix` repairs them), `geometry/*` (arrow points), `binding/*` (one-sided or dangling
-bindings), `element/invalid`, `element/duplicate-id`, `element/unsafe-frame` (any `iframe`
-element: they are not supported, and the server and the browser application drop them),
-`link/unsafe-scheme`,
-`scene/unparseable`. `warn` rules are printed only: `text/width-underflow`,
-`element/unknown-type`, `scene/*` (unknown key, bad field, embedded files, size).
+`--fix` repairs them), `geometry/*` (arrow points), `binding/*` (one-sided or dangling bindings),
+`element/invalid`, `element/duplicate-id`, `element/unsafe-frame` (any `iframe` element: they are
+not supported, and the server and the browser application drop them), `link/unsafe-scheme`,
+`image/missing` and `image/unusable` (an image without a picture, or with one that is a link, too
+large, cut or not of the type of its extension), `scene/unparseable`. `warn` rules are printed
+only: `text/width-underflow`, `element/unknown-type`, `image/unused` (a file that no live element
+uses), `image/not-shown` (a picture inside the drawing that the page does not show), `scene/*`
+(unknown key, bad field, embedded files, size).
 
 ## Limits to keep in mind
 

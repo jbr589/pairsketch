@@ -4,7 +4,7 @@
 import { realpath, stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { emptyScene, serializeScene } from '../../scene/index.mjs';
-import { createBoardExclusive } from '../../server/files.mjs';
+import { createExclusive } from '../../server/files.mjs';
 import { resolveBoardPath, SLUG_PATTERN } from '../../server/guards.mjs';
 
 const USAGE = 'usage: pairsketch new <slug> --dir <dir> [--title <title>]\n';
@@ -57,7 +57,7 @@ export async function run(argv, io) {
   const text = serializeScene(emptyScene(title));
   let created;
   try {
-    created = await createBoardExclusive(target.abs, text);
+    created = await createExclusive(target.abs, text);
   } catch (error) {
     io.stderr(`pairsketch new: cannot write ${target.abs}: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;

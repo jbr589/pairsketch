@@ -8,6 +8,8 @@ import path from 'node:path';
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** File extension of a board. */
 export const BOARD_EXTENSION = '.excalidraw';
+/** Extension of the folder that holds the pictures of a board, beside its file. */
+export const IMAGES_EXTENSION = '.images';
 /** A raw static path: plain segments of safe characters only, no decoding ever. */
 const RAW_ASSET_PATH = /^\/([A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/;
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])$/;
@@ -89,6 +91,35 @@ export function isAllowedOrigin(originHeader, origins) {
 export function resolveBoardPath(rootReal, slug) {
   if (typeof slug !== 'string' || !SLUG_PATTERN.test(slug)) return { error: 'invalid slug' };
   return { abs: path.join(rootReal, `${slug}${BOARD_EXTENSION}`) };
+}
+
+/** `/api/boards/<slug>/images/<name>`, each part in one segment. */
+const IMAGE_ROUTE = /^\/api\/boards\/([^/]+)\/images\/([^/]*)$/;
+
+/**
+ * The board and the picture that a raw request path names, or null when it is another path. The
+ * id is decoded, because the drawings of others have ids of any form: it is only a key, and
+ * reaches the disk when it follows the rule on names, which has no separator.
+ * @param {string} rawPath
+ * @returns {{ slug: string, id: string } | null}
+ */
+export function parseImageRoute(rawPath) {
+  const match = IMAGE_ROUTE.exec(rawPath);
+  if (match === null) return null;
+  try {
+    return { slug: match[1], id: decodeURIComponent(match[2]) };
+  } catch {
+    return { slug: match[1], id: '' };
+  }
+}
+
+/**
+ * Folder of the pictures of a board, from the path of its file. No disk access.
+ * @param {string} boardPath
+ * @returns {string}
+ */
+export function imagesFolderOf(boardPath) {
+  return `${boardPath.endsWith(BOARD_EXTENSION) ? boardPath.slice(0, -BOARD_EXTENSION.length) : boardPath}${IMAGES_EXTENSION}`;
 }
 
 /**

@@ -21,7 +21,7 @@ const PREFIX = 'pairsketch: export:';
  * @param {string} text
  * @returns {Promise<void>}
  */
-async function writeAtomic(target, text) {
+export async function writeAtomic(target, text) {
   const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
   try {
     const handle = await open(temporary, 'wx', 0o644);
@@ -45,7 +45,7 @@ async function writeAtomic(target, text) {
  * @param {string} out
  * @returns {Promise<boolean>}
  */
-async function sameFile(file, out) {
+export async function sameFile(file, out) {
   if (path.resolve(file) === path.resolve(out)) return true;
   try {
     return (await realpath(file)) === (await realpath(out));

@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
+import { inspectImage, imageTypeOfName, MAX_IMAGE_BYTES } from '../scene/index.mjs';
 import { buildAssetWhitelist, MIME_TYPES } from './files.mjs';
 import {
   allowedHostsFor,
@@ -13,6 +14,7 @@ import {
   isAllowedHost,
   isAllowedOrigin,
   normalizeOrigin,
+  parseImageRoute,
   resolveAssetPath,
   resolveBoardPath,
   tokenMatches,
@@ -36,10 +38,12 @@ export {
 const LISTEN_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 /** WebSocket frames above this size close the socket with 1009. */
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
-/** HTTP request bodies above this size get a 413. */
+/** HTTP request bodies above this size get a 413 (a picture has its own limit, `MAX_IMAGE_BYTES`). */
 const MAX_BODY_BYTES = 16 * 1024;
-/** Request bytes read and discarded after a 413, so the answer reaches the client. */
+/** Request bytes read and discarded past the limit, so the 413 reaches the client. */
 const MAX_DRAIN_BYTES = 1024 * 1024;
+/** The same for a picture: the source of a photograph easily has this size. */
+const MAX_IMAGE_DRAIN_BYTES = 32 * 1024 * 1024;
 /** Time a WebSocket client has to send its hello when a token is required. */
 const HELLO_TIMEOUT_MS = 5000;
 const WS_PATH = '/ws';
@@ -81,9 +85,10 @@ function sendJson(res, status, payload) {
  * to a cap) so that the 413 answer is not lost to a connection reset.
  * @param {import('node:http').IncomingMessage} req
  * @param {number} limit
- * @returns {Promise<{ text: string } | { tooLarge: true }>}
+ * @param {number} drain
+ * @returns {Promise<{ bytes: Buffer } | { tooLarge: true }>}
  */
-async function readBody(req, limit) {
+async function readBody(req, limit, drain) {
   /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;
@@ -92,12 +97,9 @@ async function readBody(req, limit) {
     size += chunk.length;
     if (size > limit) tooLarge = true;
     else chunks.push(chunk);
-    if (size > MAX_DRAIN_BYTES) {
-      tooLarge = true;
-      break;
-    }
+    if (size > limit + drain) break;
   }
-  return tooLarge ? { tooLarge: true } : { text: Buffer.concat(chunks).toString('utf8') };
+  return tooLarge ? { tooLarge: true } : { bytes: Buffer.concat(chunks) };
 }
 
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
@@ -197,11 +199,68 @@ export function createServer(options) {
   }
 
   /**
+   * `GET` and `POST` of a picture. Every check on the request runs before the disk is read.
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {string} pathname
+   * @returns {Promise<boolean>} false when the path is not the one of a picture
+   */
+  async function handleImage(req, res, pathname) {
+    const route = parseImageRoute(pathname);
+    if (route === null) return false;
+    const { slug, id } = route;
+    if (req.method === 'GET') {
+      const found = await hub.readImage(slug, id);
+      if (found === null) {
+        sendJson(res, 404, { error: 'no such picture' });
+        return true;
+      }
+      res.statusCode = 200;
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', found.mimeType);
+      res.setHeader('Content-Length', found.bytes.length);
+      res.end(found.bytes);
+      return true;
+    }
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'GET, POST');
+      sendJson(res, 405, { error: 'method not allowed' });
+      return true;
+    }
+    const announced = imageTypeOfName(id);
+    if (announced === null) {
+      sendJson(res, 400, { error: 'invalid picture name' });
+      return true;
+    }
+    const body = await readBody(req, MAX_IMAGE_BYTES, MAX_IMAGE_DRAIN_BYTES);
+    if ('tooLarge' in body) {
+      res.setHeader('Connection', 'close');
+      sendJson(res, 413, { error: 'the picture is larger than 4 MiB' });
+      return true;
+    }
+    if (inspectImage(body.bytes)?.mimeType !== announced) {
+      sendJson(res, 415, { error: 'the bytes are not a picture of the type of the extension' });
+      return true;
+    }
+    const outcome = await hub.storeImage(slug, id, body.bytes);
+    const [status, payload] = /** @type {const} */ ({
+      created: [201, { name: id }],
+      same: [200, { name: id }],
+      taken: [409, { error: 'the name is taken by something else' }],
+      'no-board': [404, { error: 'no such board' }],
+      unreadable: [503, { error: 'the board file cannot be read' }],
+    })[outcome];
+    sendJson(res, status, payload);
+    return true;
+  }
+
+  /**
    * @param {import('node:http').IncomingMessage} req
    * @param {import('node:http').ServerResponse} res
    * @param {string} pathname
    */
   async function handleApi(req, res, pathname) {
+    if (await handleImage(req, res, pathname)) return;
     if (pathname !== '/api/boards') {
       sendJson(res, 404, { error: 'not found' });
       return;
@@ -215,7 +274,7 @@ export function createServer(options) {
       sendJson(res, 405, { error: 'method not allowed' });
       return;
     }
-    const body = await readBody(req, MAX_BODY_BYTES);
+    const body = await readBody(req, MAX_BODY_BYTES, MAX_DRAIN_BYTES);
     if ('tooLarge' in body) {
       res.setHeader('Connection', 'close');
       sendJson(res, 413, { error: 'request body too large' });
@@ -224,7 +283,7 @@ export function createServer(options) {
     /** @type {any} */
     let payload;
     try {
-      payload = JSON.parse(body.text);
+      payload = JSON.parse(body.bytes.toString('utf8'));
     } catch {
       sendJson(res, 400, { error: 'body is not valid JSON' });
       return;
@@ -432,7 +491,9 @@ export function createServer(options) {
         return;
       }
       if (type === 'update') {
-        const { slug, elements, appState } = message;
+        const {
+          slug, elements, appState, order, seq,
+        } = message;
         if (typeof slug !== 'string' || !('abs' in resolveBoardPath('/', slug))) {
           sendError('bad-slug', 'update needs a valid slug');
           return;
@@ -442,7 +503,7 @@ export function createServer(options) {
           sendError('bad-message', 'update needs an elements array', slug);
           return;
         }
-        const problem = hub.update(client, slug, elements, typeof appState === 'object' && appState !== null ? appState : {});
+        const problem = hub.update(client, slug, elements, typeof appState === 'object' && appState !== null ? appState : {}, { order, seq });
         if (problem) sendError(problem.code, problem.message, slug);
         return;
       }

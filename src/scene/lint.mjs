@@ -237,7 +237,7 @@ export function lintScene(scene) {
 
   const files = scene && isObject(scene.files) ? scene.files : {};
   if (Object.keys(files).length > 0) {
-    out.push(diagnostic('scene/files-present', 'warn', null, 'the scene embeds files; the server never sends them to the browser and never rewrites them'));
+    out.push(diagnostic('scene/files-present', 'warn', null, 'the scene embeds files, which make it heavy: the page shows the PNG, JPEG, WebP and GIF pictures among them, and the server never rewrites them'));
   }
   const text = serializeScene({
     elements,

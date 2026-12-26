@@ -24,6 +24,18 @@ function freshNonce(old) {
 }
 
 /**
+ * A nonce for a change of the server itself, different from `old`. It is above any that a human's
+ * edit is likely to have: an edit made at the same time, from the same version, wins over it.
+ * @param {unknown} old
+ * @returns {number}
+ */
+function yieldingNonce(old) {
+  let nonce = old;
+  while (nonce === old) nonce = 2147483647 - Math.floor(Math.random() * 65536);
+  return /** @type {number} */ (nonce);
+}
+
+/**
  * The element that wins a race: higher version, then lower versionNonce; on a full tie, `a`.
  * @param {any} a
  * @param {any} b
@@ -52,6 +64,37 @@ export function reconcileElements(base, incoming) {
     byId.set(element['id'], known === undefined ? element : pickWinner(known, element));
   }
   return [...byId.values()];
+}
+
+/**
+ * Puts elements in a list where the page that drew them has them: each one goes right before the
+ * first element that follows it in `order` and is in the list, and at the end when none is. So
+ * an element that arrives late stays under what was drawn over it meanwhile.
+ * @param {readonly any[]} elements the list, without the elements to place
+ * @param {readonly any[]} placed the elements to place; one that `order` does not name goes last
+ * @param {readonly string[]} order ids of the whole page, from the bottom to the top
+ * @returns {any[]}
+ */
+export function placeByOrder(elements, placed, order) {
+  const present = new Set(elements.map((element) => element['id']));
+  const toPlace = new Map(placed.map((element) => [element['id'], element]));
+  /** @type {Map<string | null, any[]>} elements to insert before each id, or at the end (null), top first */
+  const before = new Map([[null, []]]);
+  /** @type {string | null} */
+  let follower = null;
+  for (let at = order.length - 1; at >= 0; at -= 1) {
+    const id = order[at];
+    if (toPlace.has(id)) {
+      const list = before.get(follower) ?? [];
+      list.push(toPlace.get(id));
+      before.set(follower, list);
+      toPlace.delete(id);
+    } else if (present.has(id)) {
+      follower = id;
+    }
+  }
+  const bottomUp = (/** @type {string | null} */ id) => (before.get(id) ?? []).reverse();
+  return [...elements.flatMap((element) => [...bottomUp(element['id']), element]), ...bottomUp(null), ...toPlace.values()];
 }
 
 /**
@@ -266,8 +309,8 @@ export function bumpEditedElements(previous, current, options = {}) {
 /**
  * Local repair of the order keys: elements whose key is valid and above the last kept key keep
  * it; every other element gets a key strictly between its nearest kept neighbours. Array order
- * is never changed. A changed element gets version + 1 and a fresh nonce, so that a client
- * reconciling by version adopts the repair.
+ * is never changed. A changed element gets version + 1, so that a client reconciling by version
+ * adopts the repair, and a fresh nonce that gives way to an edit made at the same time.
  * @param {any[]} elements
  * @returns {{ elements: any[], changes: Array<{ id: string | null, position: number, from: string | null, to: string }> }}
  */
@@ -310,7 +353,7 @@ export function repairIndices(elements) {
       ...base,
       index: to,
       version: numberOr0(base['version']) + 1,
-      versionNonce: freshNonce(base['versionNonce']),
+      versionNonce: yieldingNonce(base['versionNonce']),
     };
   });
   return { elements: repaired, changes };

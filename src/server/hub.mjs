@@ -6,12 +6,18 @@
 import { watch as watchDirectory } from 'node:fs';
 import {
   bumpEditedElements,
+  decodeDataUrl,
+  embeddedFile,
   emptyScene,
   filterClientAppState,
   filterDiskAppState,
+  inspectImage,
   isAllowedLink,
   keepMissing,
+  liveImages,
+  MAX_IMAGE_BYTES,
   parseScene,
+  placeByOrder,
   pruneDanglingBindings,
   reconcileElements,
   repairIndices,
@@ -20,10 +26,11 @@ import {
   tombstoneMissing,
 } from '../scene/index.mjs';
 import {
-  BOARD_EXTENSION, resolveBoardPath,
+  BOARD_EXTENSION, imagesFolderOf, resolveBoardPath,
 } from './guards.mjs';
 import {
-  createBoardExclusive, listBoardFiles, probeSignature, readBoardText, sha256, writeBoardAtomic,
+  createExclusive, isBoardFile, listBoardFiles, probeSignature, readBoardText, readImage, sha256, storeImage, touchImage,
+  writeBoardAtomic,
 } from './files.mjs';
 
 /** True for an `iframe` element, whatever its content: pairsketch forbids them all. @param {any} element */
@@ -36,14 +43,20 @@ const hasDisallowedLink = (element) => typeof element['link'] === 'string' && !i
 const WRITE_DELAY_MS = 120;
 /** Delay that groups the events of one change before the file is read. */
 const WATCH_DELAY_MS = 30;
+/** Between two tries to write an update that the file could not take. */
+const RETRY_DELAY_MS = 2_000;
 
 /**
  * @typedef {{ send(message: Record<string, any>): void, closed: boolean, subscriptions: Set<string> }} Client
  * @typedef {{ elements: any[], appState: Record<string, any>, files: Record<string, any>, hash: string, revision: number }} Memory
- * @typedef {{ elements: any[], appState: Record<string, any>, senders: Set<Client> }} Pending
+ * @typedef {{ ids: Set<string>, order: string[] }} Placement ids to place, and the order of the page they come from
+ * @typedef {{
+ *   elements: any[], appState: Record<string, any>, senders: Set<Client>,
+ *   placements: Map<Client, Placement>, sequences: Map<Client, number>,
+ * }} Pending
  * @typedef {{
  *   slug: string, abs: string, subscribers: Set<Client>, memory: Memory | null, signature: string | null,
- *   queue: Promise<unknown>, pending: Pending | null, flushTimer: any, checkTimer: any,
+ *   queue: Promise<unknown>, pending: Pending | null, flushTimer: any, retryTimer: any, checkTimer: any,
  *   invalidHash: string | null, lastWrittenHash: string | null, seen: Set<string>,
  *   diskVersions: Map<string, number>,
  * }} Board
@@ -59,6 +72,44 @@ const WATCH_DELAY_MS = 30;
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * Stacks as on the page the elements of a client that are new, or that it moved in the stack.
+ * An element for which the memory won stays where it is.
+ * @param {any[]} before the memory, before the merge
+ * @param {any[]} merged
+ * @param {any[]} sent
+ * @param {Set<string>} ids elements of that client
+ * @param {string[]} order
+ * @returns {any[]}
+ */
+function placeMoved(before, merged, sent, ids, order) {
+  const known = new Map(before.map((element) => [element['id'], element]));
+  const moved = new Set(sent.filter((element) => ids.has(element['id'])
+    && (!known.has(element['id']) || known.get(element['id'])['index'] !== element['index'])));
+  if (moved.size === 0) return merged;
+  return placeByOrder(merged.filter((element) => !moved.has(element)), merged.filter((element) => moved.has(element)), order);
+}
+
+/**
+ * Two updates as one. The newer one wins, except on an element of a lower version.
+ * @param {Pending} older
+ * @param {Pending} newer
+ * @returns {Pending}
+ */
+function joinPending(older, newer) {
+  const placements = new Map(older.placements);
+  for (const [client, { ids, order }] of newer.placements) {
+    placements.set(client, { ids: new Set([...placements.get(client)?.ids ?? [], ...ids]), order });
+  }
+  return {
+    elements: reconcileElements(older.elements, newer.elements),
+    appState: { ...older.appState, ...newer.appState },
+    senders: new Set([...older.senders, ...newer.senders]),
+    placements,
+    sequences: new Map([...older.sequences, ...newer.sequences]),
+  };
+}
 
 /**
  * @param {{ log: (line: string) => void, pollIntervalMs: number, watch: boolean, locked?: boolean }} options
@@ -143,6 +194,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       queue: Promise.resolve(),
       pending: null,
       flushTimer: null,
+      retryTimer: null,
       checkTimer: null,
       invalidHash: null,
       lastWrittenHash: null,
@@ -275,6 +327,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
    * revision guard, implicit version bump, then a `remote` broadcast. Never writes.
    * @param {Board} board
    * @param {any} disk
+   * @returns {boolean} true when the file lacks an image that the memory still shows
    */
   function applyDisk(board, disk) {
     const memory = /** @type {Memory} */ (board.memory);
@@ -300,14 +353,25 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
     }
     const { elements: bumped } = bumpEditedElements(memory.elements, elements, status === 'current' ? {} : { diskFloor: board.diskVersions });
     noteDiskVersions(board, disk.scene.elements, false);
+    const images = liveImages(bumped);
+    /** @type {Record<string, any>} pictures of the drawing that a stale copy left out, while an image uses them */
+    const kept = {};
+    if (status !== 'current') {
+      for (const { fileId } of images) {
+        const entry = typeof fileId === 'string' && embeddedFile(disk.scene.files, fileId) === null ? embeddedFile(memory.files, fileId) : null;
+        if (entry !== null) kept[fileId] = entry;
+      }
+    }
     board.memory = {
       elements: bumped,
       appState: filterDiskAppState(disk.scene.appState),
-      files: disk.scene.files,
+      files: { ...disk.scene.files, ...kept },
       hash: disk.hash,
       revision,
     };
     broadcast(board, sceneMessage(board));
+    const written = new Map(liveImages(disk.scene.elements).map((element) => [element['id'], element['fileId']]));
+    return Object.keys(kept).length > 0 || images.some(({ id, fileId }) => !written.has(id) || written.get(id) !== fileId);
   }
 
   /**
@@ -344,56 +408,38 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       if (disk.hash === board.lastWrittenHash) counters.echoSkipped += 1;
       return 'same';
     }
-    applyDisk(board, disk);
+    if (applyDisk(board, disk)) {
+      // `prune` reads the file: an image that is shown must not be missing from it until the
+      // next edit of the human.
+      warn(board, 'a stale copy left out image(s) that are still shown: written back to the file');
+      const { elements, appState } = /** @type {Memory} */ (board.memory);
+      const outcome = await writeMemory(board, elements, appState);
+      if (!('failure' in outcome)) broadcast(board, sceneMessage(board));
+    }
     return 'changed';
   }
 
   /**
-   * Merges the pending client update into the memory and writes it. Runs inside the queue.
+   * Writes these elements to the file, cleaned and with the next revision; they then are the
+   * memory. Runs inside the queue, on a memory in step with the file. Never broadcasts.
    * @param {Board} board
+   * @param {any[]} elements
+   * @param {Record<string, any>} appState
+   * @returns {Promise<{ failure: string } | { repaired: boolean }>} the code of the error that kept it
+   *   from writing, or whether order keys had to be changed
    */
-  async function flushPending(board) {
-    if (board.pending === null) return;
-    if (board.memory === null) {
-      board.pending = null;
-      return;
-    }
-    const status = await syncFromDisk(board);
-    const { pending: seen } = board;
-    if (seen === null) return;
-    /** @param {string} code @param {string} message */
-    const tell = (code, message) => {
-      for (const sender of seen.senders) if (!sender.closed) sender.send({ type: 'error', slug: board.slug, code, message });
-    };
-    if (status === 'invalid') {
-      tell('disk-invalid', 'the file on disk is not a valid scene; the update is kept and applied once it is valid again');
-      return;
-    }
-    if (status === 'missing') {
-      board.pending = null;
-      tell('board-missing', 'the board file no longer exists');
-      return;
-    }
-    if (status === 'refused' || status === 'error') {
-      board.pending = null;
-      tell('not-found', 'the board file cannot be used');
-      return;
-    }
-    const pending = seen;
-    board.pending = null;
+  async function writeMemory(board, elements, appState) {
     const memory = /** @type {Memory} */ (board.memory);
-    const merged = reconcileElements(memory.elements, pending.elements);
-    const pruned = pruneDanglingBindings(merged);
+    const pruned = pruneDanglingBindings(elements);
     for (const entry of pruned.warnings) warnOnce(board, `${entry.rule} ${entry.elementId ?? ''}: ${entry.message}`);
     const repaired = repairIndices(pruned.elements);
     for (const change of repaired.changes) {
       warnOnce(board, `index of ${change.id} repaired (${change.from ?? 'none'} -> ${change.to})`);
     }
     const revision = memory.revision + 1;
-    const visibleState = { ...filterDiskAppState(memory.appState), ...filterClientAppState(pending.appState) };
     const text = serializeScene({
       elements: repaired.elements,
-      appState: { ...visibleState, pairsketchRevision: revision },
+      appState: { ...appState, pairsketchRevision: revision },
       files: memory.files,
     });
     const hash = sha256(text);
@@ -406,22 +452,126 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       writtenSignature = await writeBoardAtomic(board.abs, text);
     } catch (error) {
       memory.hash = previousHash;
-      const code = /** @type {any} */ (error)?.code;
-      warn(board, `write failed (${code ?? 'error'})`);
-      tell(code === 'EREFUSED' ? 'not-found' : 'disk-invalid', 'the board file could not be written');
-      return;
+      const code = String(/** @type {any} */ (error)?.code ?? 'error');
+      warnOnce(board, `write failed (${code})`);
+      return { failure: code };
     }
+    for (const line of board.seen) if (line.startsWith('write failed')) board.seen.delete(line);
     counters.writes += 1;
     noteDiskVersions(board, repaired.elements, true);
     board.memory = {
       elements: repaired.elements,
-      appState: visibleState,
+      appState,
       files: memory.files,
       hash,
       revision,
     };
     board.signature = writtenSignature;
-    broadcast(board, sceneMessage(board), pending.senders.size === 1 ? pending.senders : undefined);
+    return { repaired: repaired.changes.length > 0 };
+  }
+
+  /**
+   * The pictures of an update that is kept count as changed now: `prune` reads the file, which
+   * does not have their elements yet.
+   * @param {Board} board
+   * @param {Pending} pending
+   */
+  async function touchPictures(board, pending) {
+    for (const { fileId } of liveImages(pending.elements)) {
+      if (typeof fileId !== 'string') continue;
+      try {
+        await touchImage(imagesFolderOf(board.abs), fileId);
+      } catch (error) {
+        warnOnce(board, `WARN picture(s) of an update that waits not marked as used (${/** @type {any} */ (error)?.code ?? 'error'})`);
+      }
+    }
+  }
+
+  /**
+   * Merges the pending client update into the memory and writes it. Runs inside the queue. An
+   * update that the file cannot take is kept, whatever the reason, and tried again: so `saved`
+   * always covers every update that the client sent before.
+   * @param {Board} board
+   */
+  async function flushPending(board) {
+    if (board.pending === null) return;
+    if (board.memory === null) {
+      board.pending = null;
+      return;
+    }
+    const status = await syncFromDisk(board);
+    const { pending } = board;
+    if (pending === null) return;
+    /** @param {string} code @param {string} message */
+    const keep = async (code, message) => {
+      for (const sender of pending.senders) if (!sender.closed) sender.send({ type: 'error', slug: board.slug, code, message });
+      if (board.retryTimer !== null || stopped) return;
+      board.retryTimer = setTimeout(() => {
+        board.retryTimer = null;
+        void enqueue(board, () => flushPending(board));
+      }, RETRY_DELAY_MS);
+      await touchPictures(board, pending);
+    };
+    if (status === 'invalid') {
+      await keep('disk-invalid', 'the file on disk is not a valid scene; the update is kept and applied once it is valid again');
+      return;
+    }
+    if (status === 'missing') {
+      await keep('board-missing', 'the board file no longer exists; the update is kept and applied once it is back');
+      return;
+    }
+    if (status === 'refused' || status === 'error') {
+      await keep('not-found', 'the board file cannot be used; the update is kept and applied once it can be');
+      return;
+    }
+    board.pending = null;
+    const memory = /** @type {Memory} */ (board.memory);
+    let merged = reconcileElements(memory.elements, pending.elements);
+    for (const { ids, order } of pending.placements.values()) merged = placeMoved(memory.elements, merged, pending.elements, ids, order);
+    const visibleState = { ...filterDiskAppState(memory.appState), ...filterClientAppState(pending.appState) };
+    const outcome = await writeMemory(board, merged, visibleState);
+    if ('failure' in outcome) {
+      // Another update may have come during the write.
+      board.pending = board.pending === null ? pending : joinPending(pending, board.pending);
+      await keep(outcome.failure === 'EREFUSED' ? 'not-found' : 'disk-invalid', 'the board file could not be written; the update is kept and tried again');
+      return;
+    }
+    // `saved` goes first: the scene then finds a page that waits for nothing, and is followed.
+    for (const [client, seq] of pending.sequences) {
+      if (!client.closed) client.send({ type: 'saved', slug: board.slug, seq });
+    }
+    // A sender that is alone has it all, but for the order keys that were changed: without them the
+    // next element of the agent would not go to the same place on its page as in the file.
+    broadcast(board, sceneMessage(board), pending.senders.size === 1 && !outcome.repaired ? pending.senders : undefined);
+  }
+
+  /**
+   * The path of a board whose file is there, not behind a link; null otherwise.
+   * @param {string} slug
+   * @returns {Promise<{ slug: string, abs: string } | null>}
+   */
+  async function locate(slug) {
+    const resolved = resolveBoardPath(root, slug);
+    return 'abs' in resolved && await isBoardFile(resolved.abs) ? { slug, abs: resolved.abs } : null;
+  }
+
+  /**
+   * `files` of a drawing: from the memory, brought up to date, when the board is open; else from
+   * the disk. Null when the drawing cannot be read.
+   * @param {{ slug: string, abs: string }} located
+   * @returns {Promise<Record<string, any> | null>}
+   */
+  async function embeddedFiles({ slug, abs }) {
+    const board = boards.get(slug);
+    if (board !== undefined && board.memory !== null) {
+      const files = await enqueue(board, async () => {
+        if (board.memory !== null && await probeSignature(abs) !== board.signature) await syncFromDisk(board);
+        return board.memory?.files;
+      });
+      if (files !== undefined) return files;
+    }
+    const read = await readBoardText(abs);
+    return read.ok ? parseScene(read.text).scene?.files ?? null : null;
   }
 
   /** @param {Board} board @param {number} delay */
@@ -492,6 +642,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       watcher = null;
       for (const board of boards.values()) {
         clearTimeout(board.flushTimer);
+        clearTimeout(board.retryTimer);
         clearTimeout(board.checkTimer);
       }
       boards.clear();
@@ -540,13 +691,16 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
     },
 
     /**
+     * `order` is the stack of the whole page, given when an element is new or moved in it; `seq`
+     * comes back in a `saved` message once the update, and those before it, are in the file.
      * @param {Client} client
      * @param {string} slug
      * @param {any[]} elements
      * @param {Record<string, any>} appState
+     * @param {{ order?: unknown, seq?: unknown }} [extra]
      * @returns {{ code: string, message: string } | null}
      */
-    update(client, slug, elements, appState) {
+    update(client, slug, elements, appState, { order, seq } = {}) {
       const board = boards.get(slug);
       if (!board || !client.subscriptions.has(slug)) return { code: 'bad-message', message: 'not subscribed to this board' };
       const identified = elements.filter((element) => isObject(element) && typeof element['id'] === 'string' && element['id'].length > 0);
@@ -569,11 +723,15 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       // One fixed line per board: the link is client-controlled, so it is neither logged nor
       // remembered.
       if (linkCleared) warnOnce(board, 'WARN element link(s) from a client cleared: only http, https and mailto links are allowed');
-      const pending = board.pending ?? { elements: [], appState: {}, senders: new Set() };
-      pending.elements = reconcileElements(pending.elements, usable);
-      pending.appState = { ...pending.appState, ...cleanClientAppState(board, appState) };
-      pending.senders.add(client);
-      board.pending = pending;
+      /** @type {Pending} */
+      const pending = {
+        elements: usable,
+        appState: cleanClientAppState(board, appState),
+        senders: new Set([client]),
+        placements: new Map(Array.isArray(order) ? [[client, { ids: new Set(usable.map((element) => element['id'])), order }]] : []),
+        sequences: new Map(Number.isSafeInteger(seq) ? [[client, /** @type {number} */ (seq)]] : []),
+      };
+      board.pending = board.pending === null ? pending : joinPending(board.pending, pending);
       if (board.flushTimer === null) {
         board.flushTimer = setTimeout(() => {
           board.flushTimer = null;
@@ -581,6 +739,40 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
         }, WRITE_DELAY_MS);
       }
       return null;
+    },
+
+    /**
+     * The picture that an image shows: the one of the folder, else the one of the drawing.
+     * @param {string} slug
+     * @param {string} id
+     * @returns {Promise<{ bytes: Uint8Array, mimeType: string } | null>}
+     */
+    async readImage(slug, id) {
+      const board = await locate(slug);
+      if (board === null) return null;
+      const read = await readImage(imagesFolderOf(board.abs), id);
+      /** @type {Uint8Array | null} */
+      let bytes = null;
+      if (read.ok) ({ bytes } = read);
+      else if (read.reason === 'missing') bytes = decodeDataUrl(embeddedFile(await embeddedFiles(board), id)?.['dataURL']);
+      if (bytes === null || bytes.length > MAX_IMAGE_BYTES) return null;
+      const mimeType = inspectImage(bytes)?.mimeType;
+      return mimeType === undefined ? null : { bytes, mimeType };
+    },
+
+    /**
+     * Puts a picture in the folder of a board.
+     * @param {string} slug
+     * @param {string} name a name inside the rule
+     * @param {Uint8Array} bytes
+     * @returns {Promise<'created' | 'same' | 'taken' | 'no-board' | 'unreadable'>}
+     */
+    async storeImage(slug, name, bytes) {
+      const board = await locate(slug);
+      if (board === null) return 'no-board';
+      const files = await embeddedFiles(board);
+      if (files === null) return 'unreadable';
+      return storeImage(imagesFolderOf(board.abs), name, bytes, files);
     },
 
     /** @param {Client} client */
@@ -634,7 +826,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       const resolved = resolveBoardPath(root, slug);
       if (!('abs' in resolved)) return 'bad-slug';
       const text = serializeScene(emptyScene(title));
-      return (await createBoardExclusive(resolved.abs, text)) ? 'created' : 'exists';
+      return (await createExclusive(resolved.abs, text)) ? 'created' : 'exists';
     },
   };
 }

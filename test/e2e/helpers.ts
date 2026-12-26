@@ -17,7 +17,9 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -248,6 +250,8 @@ export interface Server {
   /** Everything the process printed after its first line (stdout and stderr). */
   logsAfterFirstLine: () => string;
   stop: () => Promise<void>;
+  /** Kills the process at once, without letting it finish anything. */
+  kill: () => void;
 }
 
 /** Spawns the CLI and returns once its first output line is printed. */
@@ -303,6 +307,7 @@ export async function startServer(dir: string, extraArgs: string[] = []): Promis
     token,
     logsAfterFirstLine: () => `${stdout.slice(first)}${stderr}`,
     stop,
+    kill: () => child.kill('SIGKILL'),
   };
   if (!existsSync(APP_INDEX)) await stop();
   expect(existsSync(APP_INDEX), 'the application is not built: dist/app/index.html is missing (run npm run build)').toBe(
@@ -377,16 +382,17 @@ export async function expectElementCount(root: Locator, count: number, timeout =
   );
 }
 
-/** Draws a rectangle with the mouse; coordinates are relative to the canvas. */
+/** Draws a rectangle (or an element of another tool) with the mouse; coordinates are relative to the canvas. */
 export async function drawRectangle(
   page: Page,
   from: [number, number],
   to: [number, number],
+  tool = 'rectangle',
 ): Promise<void> {
   const box = await page.locator('canvas.interactive').boundingBox();
   expect(box, 'the Excalidraw canvas is not on the page').not.toBeNull();
   const { x, y } = box as { x: number; y: number };
-  await page.getByTestId('toolbar-rectangle').click();
+  await page.getByTestId(`toolbar-${tool}`).click();
   await page.mouse.move(x + from[0], y + from[1]);
   await page.mouse.down();
   await page.mouse.move(x + (from[0] + to[0]) / 2, y + (from[1] + to[1]) / 2, { steps: 6 });
@@ -401,6 +407,121 @@ export async function focusCanvas(page: Page): Promise<void> {
   const { x, y, width, height } = box as { x: number; y: number; width: number; height: number };
   await page.mouse.click(x + width - 40, y + height - 40);
 }
+
+// ---------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------
+
+export type Colour = readonly number[];
+
+/** The folder that holds the pictures of a board. */
+export const imagesFolder = (board: BoardFile): string => join(board.dir, `${board.slug}.images`);
+
+/** Names of the pictures of a board, or null when it has no folder. */
+export const imageNames = (board: BoardFile): string[] | null =>
+  existsSync(imagesFolder(board)) ? readdirSync(imagesFolder(board)).sort() : null;
+
+export function putImage(board: BoardFile, name: string, bytes: Buffer): void {
+  mkdirSync(imagesFolder(board), { recursive: true });
+  writeFileSync(join(imagesFolder(board), name), bytes);
+}
+
+export const readImageFile = (board: BoardFile, name: string): Buffer => readFileSync(join(imagesFolder(board), name));
+
+/** The live images of the board file. */
+export const liveImagesOf = (board: BoardFile): Elem[] =>
+  board.load().elements.filter((element) => element.type === 'image' && element.isDeleted !== true);
+
+/** Pixels of the drawing (not of the cursor or the selection) that have this colour, to a small tolerance. */
+export async function pixelsOf(page: Page, colour: Colour): Promise<number> {
+  return page.evaluate((wanted) => {
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas.static');
+    if (canvas === null) return 0;
+    const { data } = (canvas.getContext('2d') as CanvasRenderingContext2D).getImageData(0, 0, canvas.width, canvas.height);
+    let count = 0;
+    for (let at = 0; at < data.length; at += 4) {
+      if (wanted.every((value, channel) => Math.abs(data[at + channel] - value) <= 12)) count += 1;
+    }
+    return count;
+  }, colour);
+}
+
+/** Waits until the drawing shows at least `least` pixels of a colour. */
+export async function expectShown(page: Page, colour: Colour, least = 400, timeout = 10_000): Promise<void> {
+  await expect
+    .poll(() => pixelsOf(page, colour), { message: `at least ${least} pixels of ${colour} on the canvas`, timeout })
+    .toBeGreaterThanOrEqual(least);
+}
+
+/** The colour of the drawing at the centre of a box of the scene. */
+export async function colourAtCentre(page: Page, box: Elem): Promise<number[]> {
+  const [scrollX, scrollY, zoom] = String(await rootOf(page).getAttribute('data-viewport')).split(',').map(Number);
+  const at = [(box.x + box.width / 2 + scrollX) * zoom, (box.y + box.height / 2 + scrollY) * zoom];
+  return page.evaluate(([x, y]) => {
+    const canvas = document.querySelector('canvas.static') as HTMLCanvasElement;
+    return Array.from((canvas.getContext('2d') as CanvasRenderingContext2D).getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3));
+  }, at);
+}
+
+export interface Given {
+  name: string;
+  type: string;
+  bytes: Buffer;
+}
+
+/**
+ * Pastes, or drops, files and texts at a point of the canvas, as the browser does: one event on
+ * the document or on the canvas. The mouse goes there first, because the editor pastes under it.
+ */
+export async function give(
+  page: Page,
+  how: 'paste' | 'drop',
+  { files = [], texts = {}, at = [600, 350] }: { files?: Given[]; texts?: Record<string, string>; at?: [number, number] },
+): Promise<void> {
+  const box = await page.locator('canvas.interactive').boundingBox();
+  const { x, y } = box as { x: number; y: number };
+  await page.mouse.move(x + at[0], y + at[1]);
+  await page.evaluate(
+    ([kind, given, strings, clientX, clientY]) => {
+      const transfer = new DataTransfer();
+      for (const { name, type, data } of given) {
+        const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], name, { type }));
+      }
+      for (const [type, text] of Object.entries(strings)) transfer.setData(type, text);
+      const canvas = document.querySelector('canvas.interactive') as HTMLElement;
+      if (kind === 'paste') {
+        canvas.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+        return;
+      }
+      const position = { clientX, clientY, dataTransfer: transfer, bubbles: true, cancelable: true };
+      canvas.dispatchEvent(new DragEvent('dragover', position));
+      canvas.dispatchEvent(new DragEvent('drop', position));
+    },
+    [how, files.map(({ name, type, bytes }) => ({ name, type, data: bytes.toString('base64') })), texts, x + at[0], y + at[1]] as const,
+  );
+}
+
+/** Chooses a file with the image tool. Call `placeImage` to put it on the board. */
+export async function chooseImage(page: Page, file: Given, beforeChoice: () => Promise<void> = async () => {}): Promise<void> {
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByTestId('toolbar-image').click();
+  const dialog = await chooser;
+  await beforeChoice();
+  await dialog.setFiles({ name: file.name, mimeType: file.type, buffer: file.bytes });
+}
+
+export async function clickCanvas(page: Page, at: [number, number]): Promise<void> {
+  const box = await page.locator('canvas.interactive').boundingBox();
+  const { x, y } = box as { x: number; y: number };
+  await page.mouse.click(x + at[0], y + at[1]);
+}
+
+/** Without this function in the page, the image tool uses a file input, which Playwright can fill. */
+export const withoutFilePicker = (page: Page): Promise<void> =>
+  page.addInitScript(() => {
+    delete (window as any).showOpenFilePicker;
+  }) as Promise<void>;
 
 export async function waitFor(
   description: string,

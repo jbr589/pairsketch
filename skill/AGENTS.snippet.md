@@ -15,6 +15,10 @@ Boards are Excalidraw files in `boards/<slug>.excalidraw`, shown live in the bro
   container's `boundElements`, `startBinding`/`endBinding` and the target's `boundElements`)
   or neither.
 - Text is about 0.72 x `fontSize` px per upper-case character, 0.64 x per other character:
-  size the shape to its label. No images.
+  size the shape to its label.
+- An image is a file: the `fileId` of an `image` element is the name of its file in
+  `boards/<slug>.images/`; open that file to see it. Add one with `pairsketch add <slug> --dir
+  boards image --file <path>` (PNG, JPEG, WebP or GIF, 4 MiB at most). A changed picture takes a
+  new file name, never the same one. `pairsketch lint` reports an image without its picture.
 - Create shapes with `pairsketch add <slug> --dir boards rect|ellipse|diamond|text|arrow ...`
   and run `pairsketch lint --check boards` after every batch.

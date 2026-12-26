@@ -8,7 +8,8 @@ pairsketch is an independent project, for Excalidraw, not affiliated with it.
 The drawing is one `.excalidraw` file per board in a directory you choose. A small local server
 shows it in the browser and writes the human's edits back to the same file. An agent (or you, in
 a text editor) edits the file; the browser follows within a second. No plugin, no MCP server, no
-protocol to learn: the file is the canvas.
+protocol to learn: the file is the canvas. The images of a board are ordinary image files in a
+folder beside it.
 
 ![A user draws a rectangle and writes "draw me something" in it; an agent reads the request in the file, erases it and draws a scene inside the rectangle; the user then leaves a note, "make the roof a triangle", and a second agent session redraws the roof](docs/demo.gif)
 
@@ -109,21 +110,32 @@ The server is a local tool, and it is built as if a hostile web page were open i
 
   (run `serve` on the remote machine; open `http://127.0.0.1:9000/` locally). `--allowed-origin`
   is repeatable, accepts only plain `http(s)` origins, and never accepts `*`.
-- **Files.** Board names are slugs (`a-z`, `0-9`, `-`); the directory is flat; symbolic links are
+- **Files.** Board names are slugs (`a-z`, `0-9`, `-`); the directory is flat, with one folder of
+  images beside a board that has some; symbolic links are
   refused for reading and writing; writes are atomic (temporary file, then rename).
+- **Images.** `/api/boards/<slug>/images/<name>` reads and stores the pictures, behind the same
+  checks as the rest of `/api/*` (`Host`, `Origin` for a write, token), made before the disk is
+  touched. A name follows [one strict rule](#images), so it cannot leave the folder; neither the
+  folder nor a file in it is reached through a symbolic link. The type comes from the bytes, never
+  from the name or from what the sender says: only PNG, JPEG, WebP and GIF are stored or served,
+  never SVG, which can carry scripts. A stored picture is never replaced by another. A picture
+  that the human adds is drawn again by the browser first, so what else the file carried (the
+  place where a photograph was taken, a scene inside a PNG) does not reach the disk; a piece of
+  drawing pasted with its images, and `pairsketch add ... image`, keep the bytes as they are. The
+  page never fetches an image from another site: an image address in a paste is left out.
 - **Hostile content.** A scene written by an agent under prompt injection is data: links with
   `javascript:`, `data:` or `vbscript:` schemes (even disguised with control, white-space or
   zero-width characters) are a lint error, and the server only lets `http`, `https` and `mailto`
   links (or scheme-less ones) reach a browser or the file from a browser; any other link is
-  cleared, with a WARN line. `iframe` elements are not supported at all, whatever
-  their content: each live one is a lint error (`element/unsafe-frame`), the server drops it from every
-  update it receives and never sends one to a browser, and the browser application drops it from
-  every scene it receives and from every paste, and never sends one (a drop never adds one). An `iframe` an agent wrote straight into the
-  file stays there, untouched, until its author removes it, but no browser ever receives it.
-  Embedded content is refused,
-  images are not supported in this version, and the page is served with a strict content
-  security policy (no external host, no `eval`).
-- **Limits.** WebSocket frames are capped at 4 MiB and request bodies at 16 KiB.
+  cleared, with a WARN line. `iframe` elements are not supported at all, whatever their content:
+  each live one is a lint error (`element/unsafe-frame`), the server drops it from every update it
+  receives and never sends one to a browser, and the browser application drops it from every scene
+  it receives and from every paste, and never sends one (a drop never adds one). An `iframe` an
+  agent wrote straight into the file stays there, untouched, until its author removes it, but no
+  browser ever receives it. Embedded content is refused, and the page is served with a strict
+  content security policy (no external host, no `eval`).
+- **Limits.** WebSocket frames are capped at 4 MiB, a picture at 4 MiB, and any other request body
+  at 16 KiB.
 
 ## Not a CRDT
 
@@ -151,7 +163,48 @@ with a tombstone for deletions. It is **not** a CRDT and does not pretend to be.
    [skill](#agent-skill) says exactly this.
 
 Showing a board never rewrites it: opening a board, or leaving the page open, causes no write.
-Only a real edit by the human does.
+Two things do: a real edit by the human, and a stale copy, written by another program while the
+board is open, that leaves out an image the board still shows. The server then writes the image
+back at once, because `pairsketch prune` relies on the file to know which pictures are used.
+
+## Images
+
+Paste a screenshot on a board, drop a file on it, or use the image tool. The picture becomes a
+real file, which an agent opens like any other, and the drawing only holds its name:
+
+```text
+boards/release-plan.excalidraw          the drawing: "fileId": "login-screen.png"
+boards/release-plan.images/             its images
+boards/release-plan.images/login-screen.png
+```
+
+**The rule.** The images of `<slug>.excalidraw` are in `<slug>.images/`, and the `fileId` of an
+`image` element **is** the name of its file there, extension included. A name is 1 to 100 letters,
+digits, `-` or `_`, the first one a letter or a digit, then `.png`, `.jpg`, `.jpeg`, `.webp` or
+`.gif` in lower case. The extension says what the bytes are. There is no other table to keep.
+
+- **A file never changes under its name.** An open page keeps the picture it has for a name, so a
+  changed picture takes a new name.
+- **On the page**, a picture is drawn again, at most 1440 px wide or high, and its name comes from
+  its bytes: the same picture added twice makes one file. A GIF becomes a still PNG, without its
+  animation. One picture is added at a time.
+- **While a picture is on its way**, the page says "1 image not saved yet"; the image goes to the
+  drawing once its file is there, also after a cut connection. When the drawing cannot be written
+  for a moment, the page says why, and what you did is kept and written once it can be. Do not
+  close, reload or leave the board before that.
+- **An image whose file is not there yet**, or is still being copied, shows as an empty frame, then
+  as the picture a few seconds after the file is whole.
+- **A board that comes from Excalidraw** with its images inside, in `files`, is shown with them
+  (but not its SVG images), and `files` is left as it is.
+- **Renaming a board means renaming its folder too**: `plan.excalidraw` and `plan.images/` go
+  together, and so do a copy or a move.
+- **A picture that nothing uses any more is kept**, so that an undo finds it. `pairsketch lint`
+  reports it and `pairsketch prune` removes it when you ask; after that, an undo in an open tab
+  no longer brings the image back.
+
+Three commands go with them: [`add <slug> image`](#command-line) puts an image on a board, `prune`
+removes the files that nothing uses, and `export --full` makes one file that opens in Excalidraw
+with its images.
 
 ## Command line
 
@@ -165,9 +218,13 @@ pairsketch add   <slug> --dir <dir> rect|ellipse|diamond [--id <id>] [--x N] [--
                  [--width N] [--height N] [--label <text>]
 pairsketch add   <slug> --dir <dir> text --text <text> [--id <id>] [--x N] [--y N]
 pairsketch add   <slug> --dir <dir> arrow --from <id> --to <id> [--id <id>]
+pairsketch add   <slug> --dir <dir> image --file <path> [--id <id>] [--x N] [--y N]
+                 [--width N] [--height N]
 pairsketch lint  <file-or-directory>... [--fix | --check]
+pairsketch prune <slug> --dir <dir> [--dry-run]
 pairsketch export --flat <file> [--out <file>] [--title <text>] [--desc <text>]
 pairsketch export --frames <file> --out <json-file>
+pairsketch export --full <file> [--out <file>]
 ```
 
 - `serve`: `--dir` is required (there is no default). Changes made to the files by other
@@ -177,10 +234,22 @@ pairsketch export --frames <file> --out <json-file>
 - `add`: new ids are readable, the new element's order key follows the last one, a label is bound
   to its shape on both sides, and an arrow is bound to both ends. Text widths use the generation
   factors (0.72 per upper-case character, 0.64 otherwise, times the font size).
-- `lint`: reports and exits 0 (a path that cannot be read exits 1); `--check` exits 1 if and only if some diagnostic is an `error`
-  (warnings are printed); `--fix` repairs the order-key rules (`index/*`) only, atomically, and
-  changes nothing when there is nothing to repair. A directory argument lints its `.excalidraw`
-  files.
+- `add ... image`: copies the picture to `<slug>.images/`, bytes unchanged, then adds the element.
+  The name comes from the source file; when other bytes have it, it gets a suffix (`shot-2.png`),
+  and the same bytes are reused. Without a size, the image has the one of the picture, its longest
+  side brought down to 600; with one of `--width` and `--height`, the ratio is kept. Another type
+  than PNG, JPEG, WebP or GIF, or more than 4 MiB, is refused.
+- `lint`: reports and exits 0 (a path that cannot be read exits 1); `--check` exits 1 if and only
+  if some diagnostic is an `error` (warnings are printed); `--fix` repairs the order-key rules
+  (`index/*`) only, atomically, and changes nothing when there is nothing to repair. A directory
+  argument lints its `.excalidraw` files. On images: `image/missing` (no `fileId`, or no picture)
+  and `image/unusable` (a link, too large, cut, or bytes that are not what the extension says) are
+  errors; `image/unused` (a file that no live element uses) and `image/not-shown` (a picture
+  inside the drawing that the page does not show, such as an SVG) are warnings.
+- `prune`: removes the files of `<slug>.images/` that no live element uses, and names each one;
+  `--dry-run` only names them. A file changed in the last 10 minutes is kept, because its element
+  may not be written yet; a link, or a file whose name is outside the rule, is never touched.
+  Nothing is removed when the board cannot be read, or has invalid elements or duplicate ids.
 
 ## Export
 
@@ -193,7 +262,14 @@ same scene give the same bytes.
 `pairsketch export --frames <file> --out <json-file>` writes the history of a board kept in
 git as a list of frames, one per readable version, without author, date, message or hash, and without the edit time (`updated`), link or custom data of an element.
 
-The same exporter is a pure function, `exportFlat(scene, { title?, desc? })`, returning
+`pairsketch export --full <file>` writes a complete copy of the drawing, with the pictures its
+live images use inside, in `files`: one file, to send or to open in Excalidraw. It goes to
+standard output, or to `--out <file>`, which cannot be the source. When an image has no usable
+picture, or the board has invalid elements or duplicate ids, the reason is on standard error, the
+exit code is 1 and nothing is written. pairsketch itself opens a board of up to 32 MiB: a larger
+copy is written with a warning.
+
+The flat exporter is a pure function, `exportFlat(scene, { title?, desc? })`, returning
 `{ svg, warnings }`, available as `@jbr589/pairsketch/export`.
 
 What the SVG is:
@@ -251,8 +327,8 @@ npx @jbr589/pairsketch lint --check boards/
 
 ## Limits (version 0.1)
 
-- No images: the image tool, paste and drop are disabled, and the server never sends embedded
-  `files` to the browser (it keeps them untouched in the file).
+- Images are PNG, JPEG, WebP or GIF, of 4 MiB at most; no SVG. `export --flat`, `export --frames`
+  and the replay page leave them out.
 - Text falls back to a system font in two cases: the "Normal" family (Liberation Sans) is not bundled, and
   neither is any font for Chinese, Japanese and Korean, which the bundled fonts do not cover.
 - Only Linux is tested. The code avoids platform-specific calls, but nothing is claimed for

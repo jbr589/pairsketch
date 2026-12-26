@@ -28,6 +28,10 @@ a { color: #3b3bd1; }
 .bar .state { font-size: .85rem; color: #6b6b76; }
 .bar .state.bad { color: #b3261e; }
 .bar button { background: #fff; color: #3b3bd1; }
+.notice { display: flex; align-items: center; gap: 1rem; margin: 0; padding: .4rem .8rem; font-size: .9rem;
+  color: #7a1c16; background: #fdecec; border-bottom: 1px solid #e5a3a3; }
+.notice span { flex: 1; }
+.notice button { padding: .2rem .7rem; font: inherit; color: inherit; background: none; border: 1px solid currentcolor; border-radius: .35rem; cursor: pointer; }
 .canvas { position: relative; flex: 1; min-height: 0; }
 .canvas > .excalidraw-host { position: absolute; inset: 0; }
 

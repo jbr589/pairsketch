@@ -4,6 +4,7 @@
 //   --check      exit 1 if and only if at least one diagnostic is an error (warnings are printed)
 //   --fix        repair the index rules (index/*) and nothing else, atomically and idempotently
 //
+// The pictures are on the disk, beside the board: their rules (image/*) are here, not in `lintScene`.
 // A path is a scene file or a directory (its `.excalidraw` files, not recursively).
 // Exit codes: 0 ok, 1 diagnostic or refusal, 2 usage.
 
@@ -11,10 +12,12 @@ import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  lintScene, parseScene, repairIndices, serializeScene,
+  decodeDataUrl, embeddedFile, imageProblem, isImageName, lintScene, liveImages, parseScene, repairIndices, serializeScene, usedImages,
 } from '../../scene/index.mjs';
-import { readBoardText, writeBoardAtomic } from '../../server/files.mjs';
-import { BOARD_EXTENSION } from '../../server/guards.mjs';
+import {
+  checkImagesFolder, findImage, listImages, readBoardText, writeBoardAtomic,
+} from '../../server/files.mjs';
+import { BOARD_EXTENSION, imagesFolderOf } from '../../server/guards.mjs';
 
 const USAGE = 'usage: pairsketch lint <file-or-directory>… [--fix | --check]\n';
 
@@ -41,16 +44,69 @@ async function expand(given) {
 }
 
 /**
- * Parse warnings plus lint findings, without the unknown-type finding reported twice.
- * @param {string} text
- * @returns {{ scene: import('../../scene/scene.mjs').Scene | null, diagnostics: Diagnostic[] }}
+ * The images of a scene against its folder and its own `files`.
+ * @param {string} file the board
+ * @param {import('../../scene/scene.mjs').Scene} scene
+ * @returns {Promise<Diagnostic[]>}
  */
-function analyse(text) {
+async function lintImages(file, { elements, files }) {
+  /** @type {Diagnostic[]} */
+  const out = [];
+  const folder = imagesFolderOf(file);
+  const folderName = path.basename(folder);
+  /** @param {string} rule @param {'error' | 'warn'} severity @param {string | null} elementId @param {string} message */
+  const report = (rule, severity, elementId, message) => out.push({
+    rule, severity, elementId, message,
+  });
+
+  for (const { id, fileId } of liveImages(elements)) {
+    if (typeof fileId !== 'string' || fileId === '') {
+      report('image/missing', 'error', id, 'the image has no fileId');
+      continue;
+    }
+    const shown = JSON.stringify(fileId);
+    const found = await findImage(folder, files, fileId);
+    if (found.where === 'unusable') report('image/unusable', 'error', id, `${shown} in ${folderName}: ${found.why}`);
+    if (found.where === 'nowhere') {
+      report('image/missing', 'error', id, `no picture ${shown} in ${folderName} or in the drawing${isImageName(fileId) ? '' : ' (this fileId is not a picture name)'}`);
+    }
+  }
+
+  const used = usedImages(elements);
+  for (const id of Object.keys(files)) {
+    const entry = embeddedFile(files, id);
+    if (entry === null) continue;
+    const bytes = decodeDataUrl(entry['dataURL']);
+    const why = bytes === null ? 'its data cannot be read' : imageProblem(bytes);
+    if (why === null) continue;
+    const user = liveImages(elements).find((element) => element['fileId'] === id);
+    report('image/not-shown', 'warn', user?.id ?? null, `the page does not show the embedded picture ${JSON.stringify(id)}: ${why}`);
+  }
+
+  const usable = await checkImagesFolder(folder);
+  if (!usable.ok) return out;
+  try {
+    for (const { name } of await listImages(folder)) {
+      if (!used.has(name)) report('image/unused', 'warn', null, `no live element uses ${JSON.stringify(name)} in ${folderName}`);
+    }
+  } catch (error) {
+    report('image/unusable', 'error', null, `${folderName} cannot be read (${/** @type {any} */ (error)?.code ?? error})`);
+  }
+  return out;
+}
+
+/**
+ * Parse warnings plus lint findings, without the unknown-type finding reported twice.
+ * @param {string} file
+ * @param {string} text
+ * @returns {Promise<{ scene: import('../../scene/scene.mjs').Scene | null, diagnostics: Diagnostic[] }>}
+ */
+async function analyse(file, text) {
   const { scene, warnings } = parseScene(text);
   if (scene === null) return { scene, diagnostics: warnings };
   const seen = new Set(warnings.filter((warning) => warning.rule === 'element/unknown-type').map((warning) => warning.elementId));
   const found = lintScene(scene).filter((item) => !(item.rule === 'element/unknown-type' && seen.has(item.elementId)));
-  return { scene, diagnostics: [...warnings, ...found] };
+  return { scene, diagnostics: [...warnings, ...found, ...await lintImages(file, scene)] };
 }
 
 /**
@@ -128,7 +184,7 @@ export async function run(argv, io) {
     }
     /** @type {Report} */
     const report = { file, diagnostics: [] };
-    let { diagnostics } = analyse(read.text);
+    let { diagnostics } = await analyse(file, read.text);
     if (fix) {
       const outcome = await fixIndices(file, read.text);
       if ('refusal' in outcome) {
@@ -137,7 +193,7 @@ export async function run(argv, io) {
       } else if (outcome.fixed > 0) {
         report.note = `fixed ${outcome.fixed} index(es)`;
         const after = await readBoardText(file);
-        if (after.ok) diagnostics = analyse(after.text).diagnostics;
+        if (after.ok) ({ diagnostics } = await analyse(file, after.text));
       }
     }
     report.diagnostics = diagnostics;
