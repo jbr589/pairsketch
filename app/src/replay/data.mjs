@@ -2,16 +2,19 @@
 // and `labels.json`, the elements a frame may show, the viewport that fits them.
 
 /** @typedef {Record<string, any>} SceneElement */
-/** @typedef {{ lang: string, title: string, intro: string, play: string, pause: string, frame: string }} Labels */
+/** @typedef {{ href: string, text: string }} Back */
+/** @typedef {{ lang: string, title: string, intro: string, play: string, pause: string, frame: string, back: Back | null }} Labels */
 
 export const DEFAULT_INTERVAL_MS = 800;
 const MIN_INTERVAL_MS = 10;
 const MAX_INTERVAL_MS = 60_000;
 const MAX_TEXT = 500;
 const PADDING = 0.85;
+const LANGUAGE_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+const DEFAULT_TITLE = 'Replay';
 
 /** English labels, used when `labels.json` is absent or does not give a field. */
-export const DEFAULT_LABELS = Object.freeze({ lang: 'en', title: '', intro: '', play: 'Play', pause: 'Pause', frame: 'Frame' });
+export const DEFAULT_LABELS = Object.freeze({ lang: 'en', title: '', intro: '', play: 'Play', pause: 'Pause', frame: 'Frame', back: null });
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -36,22 +39,97 @@ export function parseFrames(value) {
   return { title, intervalMs, frames };
 }
 
+/** @param {unknown} value @returns {value is string} */
+const isText = (value) => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_TEXT;
+
+/** @param {unknown} value @returns {value is string} */
+const isLanguageTag = (value) => typeof value === 'string' && LANGUAGE_TAG.test(value);
+
 /**
- * Reads the body of `labels.json` (every field optional); a missing or malformed field keeps its
- * English default. `lang` must look like a language tag.
+ * The place of `tag` in `tags`, without regard to case: the same whole tag first, else the first
+ * one with the same first part. -1 when there is none.
+ * @param {string} tag
+ * @param {readonly string[]} tags
+ * @returns {number}
+ */
+function matchTag(tag, tags) {
+  const wanted = tag.toLowerCase();
+  const offered = tags.map((given) => given.toLowerCase());
+  const whole = offered.indexOf(wanted);
+  if (whole !== -1) return whole;
+  return offered.findIndex((given) => given.split('-')[0] === wanted.split('-')[0]);
+}
+
+/**
+ * The link back of a `labels.json`: `{ href, text }`, with `href` read relative to the page.
+ * `null` unless both are given and the address is `http:` or `https:` on the origin of the page.
  * @param {unknown} value
+ * @param {string} pageUrl
+ * @returns {Back | null}
+ */
+export function parseBack(value, pageUrl) {
+  if (!isObject(value)) return null;
+  const href = value['href'];
+  const text = value['text'];
+  if (!isText(href) || !isText(text) || !URL.canParse(href, pageUrl)) return null;
+  const url = new URL(href, pageUrl);
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.origin !== new URL(pageUrl).origin) return null;
+  return { href: url.href, text };
+}
+
+/**
+ * Reads one set of labels, the top level of `labels.json` or one of its translations (every field
+ * optional); a missing or malformed field keeps its English default. `lang` must look like a
+ * language tag.
+ * @param {unknown} value
+ * @param {string} pageUrl
  * @returns {Labels}
  */
-export function parseLabels(value) {
+export function parseLabels(value, pageUrl) {
   const labels = { ...DEFAULT_LABELS };
   if (!isObject(value)) return labels;
   for (const key of /** @type {const} */ (['title', 'intro', 'play', 'pause', 'frame'])) {
     const given = value[key];
-    if (typeof given === 'string' && given.trim() !== '' && given.length <= MAX_TEXT) labels[key] = given;
+    if (isText(given)) labels[key] = given;
   }
+  labels.back = parseBack(value['back'], pageUrl);
   const lang = value['lang'];
-  if (typeof lang === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(lang)) labels.lang = lang;
+  if (isLanguageTag(lang)) labels.lang = lang;
   return labels;
+}
+
+/**
+ * The labels of the page, in the language it picks: the one asked in its address (`requested`),
+ * then each language of the browser (`preferred`), then the top level of `labels.json`. The title
+ * of `frames.json` stands in for a missing title of the top level only.
+ * @param {unknown} value the body of `labels.json`
+ * @param {{ requested: string | null, preferred: readonly string[], pageUrl: string, framesTitle: string }} context
+ * @returns {Labels}
+ */
+export function pickLabels(value, { requested, preferred, pageUrl, framesTitle }) {
+  const top = parseLabels(value, pageUrl);
+  const translations = isObject(value) && isObject(value['translations']) ? value['translations'] : {};
+  const others = Object.entries(translations).filter(([tag, fields]) => isLanguageTag(tag) && isObject(fields));
+  const tags = [top.lang, ...others.map(([tag]) => tag)];
+  const found = [requested, ...preferred]
+    .filter(isLanguageTag)
+    .map((candidate) => matchTag(candidate, tags))
+    .find((position) => position !== -1);
+  const other = found === undefined ? undefined : others[found - 1];
+  if (other === undefined) return { ...top, title: top.title || framesTitle || DEFAULT_TITLE };
+  const [tag, fields] = other;
+  const labels = parseLabels(fields, pageUrl);
+  return { ...labels, lang: tag, title: labels.title || DEFAULT_TITLE };
+}
+
+/**
+ * The locale of the editor for the language of the page, English when it has none.
+ * @param {string} lang
+ * @param {readonly string[]} codes the locales of the editor, in its order
+ * @returns {string}
+ */
+export function editorLanguage(lang, codes) {
+  return codes[matchTag(lang, codes)] ?? 'en';
 }
 
 /**

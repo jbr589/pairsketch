@@ -38,14 +38,74 @@ Put `dist/replay/` next to two files, in the same folder:
 
 - `frames.json` (required): `{ "version": 1, "title": "...", "intervalMs": 800, "frames": [ { "elements": [ ... ] } ] }`.
   `title` and `intervalMs` are optional on read (800 ms between frames by default).
-- `labels.json` (optional; absent = English):
-  `{ "lang": "fr", "title": "...", "intro": "...", "play": "Lire", "pause": "Pause", "frame": "Image" }`.
-  `lang` sets the language of the document, `title` its title, `intro` is a line of text above
-  the controls; `play`, `pause` and `frame` are the accessible names of the button and of the
-  cursor. Any field may be left out.
+- `labels.json` (optional; absent = English): the texts of the page, in one language or more, and
+  the link back to the site. See below.
 
-Both are read relative to the page, so the folder can sit under any path. The page makes no other
-request, opens no WebSocket and calls no `/api`; its policy forbids a request to another origin.
+Both are read relative to the page, so the folder can sit under any path. Apart from its own files
+(among them the editor's locale for the language picked), the page requests nothing else, opens no
+WebSocket and calls no `/api`; its policy forbids a request to another origin.
+
+## `labels.json`
+
+A whole example, French at the top and English as a translation:
+
+```json
+{
+  "lang": "fr",
+  "title": "Relecture d'un dessin",
+  "intro": "Le dessin, rejoué pas à pas.",
+  "play": "Lire",
+  "pause": "Pause",
+  "frame": "Image",
+  "back": { "href": "../../projets/", "text": "Retour au projet" },
+  "translations": {
+    "en": {
+      "title": "Replay of a drawing",
+      "intro": "The drawing, played back step by step.",
+      "play": "Play",
+      "pause": "Pause",
+      "frame": "Frame",
+      "back": { "href": "../../projects/", "text": "Back to the project" }
+    }
+  }
+}
+```
+
+`lang` is the language of the top level, `title` the title of the document, `intro` a line of text
+above the controls; `play`, `pause` and `frame` are the accessible names of the button and of the
+cursor. Any field may be left out, and one longer than 500 characters or blank counts as left out.
+
+`translations` (optional) maps a language tag to the same fields, `lang` excepted. The page picks
+its language in this order: `?lang=<tag>` in its address, then each language of the browser in its
+order, then the top level. Each of these is looked for among the languages of the file (the top
+level under its `lang`, then each key of `translations`): the whole tag first, else the first part
+(`en-GB` finds `en`, `fr` finds `fr-CA`), without regard to case. When several match by the first
+part, the first in the order of the file wins, the top level before `translations`. An unknown or
+malformed `?lang`, a key that is not a language tag and a value that is not an object are ignored.
+
+A field that a translation leaves out has its English default, never the text of another language:
+without its own `back` it has no link back, and without its own `title` its title is "Replay". The
+top level alone falls back to the `title` of `frames.json`.
+
+The language picked is the one of the document (`<html lang>`) and of the editor's buttons, which
+stay in English when the editor has no locale for it.
+
+`back` (optional) is `{ "href": "...", "text": "..." }`: a link at the top of the page, which opens
+in the same tab. `href` is read relative to the page. The link is there only when both fields are
+given and the address is `http:` or `https:` on the origin of the page. It stays, with the other
+texts, when `frames.json` cannot be read.
+
+## Dark mode, buttons, no JavaScript
+
+The page follows the visitor's `prefers-color-scheme`: in dark mode the page, its controls and the
+drawing are dark, and a change of the setting is followed while the page is open.
+
+Of the editor's buttons, the zoom stays (the editor shows none at phone widths), and so does "Scroll
+back to content", shown once the drawing is out of view. The menu and help buttons are hidden.
+
+Without JavaScript the page shows one sentence, in English and in French, saying that it plays a
+drawing back step by step and needs JavaScript. It has no link back there: without JavaScript no
+file is read.
 
 ## Produce `frames.json`
 
@@ -82,7 +142,7 @@ element it adds, so two runs differ by those numbers (the structure, the ids, th
 number of frames are the same).
 
 To play it: build the page, copy `dist/replay/` to a folder, put the generated `frames.json` in it
-(and a `labels.json` if you want other labels), and serve that folder with any static server.
+(and a `labels.json` if you want other labels or a link back), and serve that folder with any static server.
 
 ## What the build does to the editor
 

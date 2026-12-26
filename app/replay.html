@@ -4,11 +4,16 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="data:," />
     <title>Replay</title>
   </head>
   <body>
+    <noscript>
+      <p class="replay-noscript" lang="en">This page plays a drawing back step by step and needs JavaScript.</p>
+      <p class="replay-noscript" lang="fr">Cette page rejoue un dessin pas à pas et a besoin de JavaScript.</p>
+    </noscript>
     <div id="root"></div>
     <script src="./replay-asset-path.js"></script>
     <script type="module" src="./src/replay/main.tsx"></script>

@@ -3,9 +3,14 @@
 
 html, body, #root { height: 100%; margin: 0; }
 body { font-family: system-ui, sans-serif; color: #1b1b1f; background: #fff; }
+/* Without JavaScript nothing fills the root: it must not push the page to scroll. */
+#root:empty { height: 0; }
+.replay-noscript { margin: 0; padding: .5rem .8rem; overflow-wrap: anywhere; }
 
 .replay { display: flex; flex-direction: column; height: 100%; }
-.replay-intro { margin: 0; padding: .5rem .8rem; font-size: .95rem; }
+.replay-back { align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: .5rem .8rem 0; font-size: .95rem;
+  color: #3b3bd1; overflow-wrap: anywhere; }
+.replay-intro { margin: 0; padding: .5rem .8rem; font-size: .95rem; overflow-wrap: anywhere; }
 .replay-bar { display: flex; align-items: center; gap: .8rem; padding: .4rem .8rem; border-bottom: 1px solid #d8d8de; }
 .replay-bar button { padding: .35rem .9rem; font: inherit; border: 1px solid #3b3bd1; border-radius: .35rem;
   color: #3b3bd1; background: #fff; cursor: pointer; min-width: 5.5rem; }
@@ -13,4 +18,18 @@ body { font-family: system-ui, sans-serif; color: #1b1b1f; background: #fff; }
 .replay-count { font-size: .85rem; color: #6b6b76; font-variant-numeric: tabular-nums; }
 .replay-canvas { position: relative; flex: 1; min-height: 0; }
 .replay-canvas > .excalidraw-host { position: absolute; inset: 0; }
-.replay-problem { padding: 1rem; color: #b3261e; }
+/* Of the editor's buttons, only the zoom and the way back to the drawing stay. */
+.replay .main-menu-trigger, .replay .help-icon { display: none !important; }
+/* At phone widths the bar of the menu button stays, for the way back to the drawing: it takes no look and no pointer. */
+.replay .App-bottom-bar > .Island { background: none; box-shadow: none; pointer-events: none; }
+.replay .scroll-back-to-content { pointer-events: auto; }
+.replay-problem { padding: 1rem; color: #b3261e; overflow-wrap: anywhere; }
+
+@media (prefers-color-scheme: dark) {
+  body { color: #e3e3e8; background: #121212; }
+  .replay-back { color: #a8a5ff; }
+  .replay-bar { border-bottom-color: #3a3a42; }
+  .replay-bar button { color: #a8a5ff; border-color: #a8a5ff; background: #121212; }
+  .replay-count { color: #a0a0ab; }
+  .replay-problem { color: #ffb4ab; }
+}

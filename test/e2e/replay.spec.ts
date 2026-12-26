@@ -12,7 +12,7 @@
 //   - `./frames.json` (required) and `./labels.json` (optional: absent = English);
 //   - view only, no `<iframe>` at any instant, no WebSocket, no `/api`, no foreign origin.
 //
-// Fixtures: test/fixtures/e2e/replay/{frames,labels-fr}.json. Counts of live elements per
+// Fixtures: test/fixtures/e2e/replay/{frames,labels-fr,labels-two}.json. Counts of live elements per
 // frame in frames.json: 2, 3, 4, 5, 7 (frame 3, 4 and 5 hold an `iframe`, frame 4 also holds
 // a deleted rectangle).
 
@@ -484,6 +484,400 @@ test.describe('replay page: labels', () => {
     await playButton(page, 'Play').click();
     await expect(playButton(page, 'Pause')).toBeVisible({ timeout: 2_000 });
   });
+});
+
+// ---------------------------------------------------------------------------
+// Languages, the link back, dark mode, the buttons, no JavaScript, phone width
+// ---------------------------------------------------------------------------
+
+const PHONE = { width: 390, height: 800 };
+const DESKTOP = { width: 1280, height: 800 };
+const SENTENCES = {
+  en: 'This page plays a drawing back step by step and needs JavaScript.',
+  fr: 'Cette page rejoue un dessin pas à pas et a besoin de JavaScript.',
+};
+
+const htmlLang = (page: Page): Promise<string> => page.evaluate(() => document.documentElement.lang);
+const link = (page: Page) => page.locator('#pairsketch-replay a');
+const editor = (page: Page) => page.locator('.excalidraw.excalidraw-container');
+
+/** What a screen reader meets among buttons, links and inputs, as `role:name`, sorted. */
+async function controls(page: Page): Promise<string[]> {
+  const session = await page.context().newCDPSession(page);
+  const { nodes } = await session.send('Accessibility.getFullAXTree');
+  await session.detach();
+  const roles = ['button', 'link', 'textbox', 'searchbox', 'slider', 'checkbox', 'radio', 'combobox', 'spinbutton', 'switch', 'menuitem', 'tab'];
+  return nodes
+    .filter((node) => !node.ignored && roles.includes(String(node.role?.value)))
+    .map((node) => `${node.role?.value}:${String(node.name?.value ?? '')}`)
+    .sort();
+}
+
+/** Drags the drawing far out of the view. */
+async function dragAway(page: Page): Promise<void> {
+  const box = (await page.locator('canvas.interactive').boundingBox()) as { x: number; y: number; width: number; height: number };
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 3000, y + 3000, { steps: 10 });
+  await page.mouse.up();
+}
+
+/** The colour of one pixel of what is on screen (the dark theme of the editor is a CSS filter). */
+async function screenPixel(page: Page, x: number, y: number): Promise<number[]> {
+  const shot = await page.screenshot({ clip: { x, y, width: 1, height: 1 } });
+  const reader = await page.context().browser()!.newPage();
+  const pixel = await reader.evaluate(async (data) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${data}`;
+    await image.decode();
+    const context = document.createElement('canvas').getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+  }, shot.toString('base64'));
+  await reader.close();
+  return pixel;
+}
+
+/** A point of the drawing area where the fixture draws nothing. */
+const EMPTY_POINT = { x: 1270, y: 300 };
+
+/** The WCAG contrast of each element matched with the first background behind it. */
+async function contrasts(page: Page, selector: string): Promise<number[]> {
+  return page.locator(selector).evaluateAll((elements) =>
+    elements.map((element) => {
+      const parse = (colour: string): number[] => (colour.match(/[\d.]+/g) ?? []).map(Number);
+      const luminance = (colour: number[]): number => {
+        const [r, g, b] = colour.slice(0, 3).map((value) => {
+          const c = value / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      let behind: Element | null = element;
+      let background = [255, 255, 255];
+      while (behind !== null) {
+        const colour = parse(getComputedStyle(behind).backgroundColor);
+        if (colour.length === 3 || colour[3] === 1) {
+          background = colour;
+          break;
+        }
+        behind = behind.parentElement;
+      }
+      const [high, low] = [luminance(parse(getComputedStyle(element).color)), luminance(background)].sort((a, b) => b - a);
+      return (high + 0.05) / (low + 0.05);
+    }),
+  );
+}
+
+async function expectReadable(page: Page, selector: string, count: number): Promise<void> {
+  const ratios = await contrasts(page, selector);
+  expect(ratios.length, `${selector}: elements judged`).toBe(count);
+  for (const ratio of ratios) expect(ratio, `${selector}: contrast`).toBeGreaterThanOrEqual(4.5);
+}
+
+test.describe('replay page: languages', () => {
+  const french = {
+    query: '',
+    lang: 'fr',
+    title: 'Relecture en deux langues',
+    intro: 'La fixture, rejouée pas à pas.',
+    names: ['button:Dézoomer', 'button:Lire', 'button:Réinitialiser le zoom', 'button:Zoomer', 'link:Retour au projet', 'slider:Image'],
+    pause: 'Mettre en pause',
+    target: '/projets/',
+  };
+  const english = {
+    query: '?lang=en',
+    lang: 'en',
+    title: 'Replay in two languages',
+    intro: 'The fixture, played back step by step.',
+    names: ['button:Play it', 'button:Reset zoom', 'button:Zoom in', 'button:Zoom out', 'link:Back to the project', 'slider:Step'],
+    pause: 'Hold',
+    target: '/projects/',
+  };
+
+  for (const [name, locale, wanted] of [
+    ['the top level for a French browser', 'fr-FR', french],
+    ['the translation for an English browser', 'en-GB', { ...english, query: '' }],
+    ['?lang=en over a French browser', 'fr-FR', english],
+    ['?lang=fr over an English browser', 'en-GB', { ...french, query: '?lang=fr' }],
+    ['the top level for a browser of another language', 'de-DE', french],
+  ] as const) {
+    test(`the whole page follows ${name}`, async ({ browser, replay }) => {
+      const context = await browser.newContext({ locale });
+      const page = await context.newPage();
+      const server = await replay({ labels: readJson('labels-two.json') });
+      await page.goto(`${server.origin}${PREFIX}${wanted.query}`);
+      await expect(page.getByRole('button', { name: wanted.names[0].slice('button:'.length), exact: true })).toBeVisible();
+      await expect.poll(() => controls(page)).toEqual([...wanted.names]);
+      await expect(page).toHaveTitle(wanted.title);
+      await expect.poll(() => htmlLang(page)).toBe(wanted.lang);
+      await expect(page.locator('.replay-intro')).toHaveText(wanted.intro);
+      expect(await link(page).getAttribute('href')).toBe(`${server.origin}${wanted.target}`);
+      await page.locator('.replay-bar button').click();
+      await expect(page.locator('.replay-bar button')).toHaveAccessibleName(wanted.pause);
+      await context.close();
+    });
+  }
+
+  test('each language of the browser is tried in its order', async ({ page, replay }) => {
+    // `language` is the first of `languages`, and the file has nothing for it.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'language', { get: () => 'de-DE' });
+      Object.defineProperty(Navigator.prototype, 'languages', { get: () => ['de-DE', 'en-US'] });
+    });
+    const server = await replay({ labels: readJson('labels-two.json') });
+    await open(page, server);
+    await expect(page).toHaveTitle(english.title);
+  });
+
+  test('a language the editor has no locale for leaves its buttons in English', async ({ page, replay }) => {
+    const server = await replay({ labels: { lang: 'br', play: 'Lenn' } });
+    await open(page, server);
+    await expect(page.getByRole('button', { name: 'Zoom out', exact: true })).toBeVisible();
+    await expect.poll(() => htmlLang(page)).toBe('br');
+  });
+});
+
+test.describe('replay page: the way back', () => {
+  test('the link is before everything else and opens in the same tab', async ({ page, replay }) => {
+    const server = await replay({ labels: readJson('labels-two.json') });
+    await open(page, server);
+    await expect(page.locator('#pairsketch-replay > :first-child')).toHaveText('Back to the project');
+    await expect(page.locator('#pairsketch-replay > :first-child')).toHaveJSProperty('tagName', 'A');
+    const back = (await link(page).boundingBox())!;
+    const intro = (await page.locator('.replay-intro').boundingBox())!;
+    expect(back.y + back.height).toBeLessThanOrEqual(intro.y);
+    await page.keyboard.press('Tab');
+    await expect(link(page)).toBeFocused();
+    await link(page).click();
+    await expect(page).toHaveURL(`${server.origin}/projects/`);
+    expect(page.context().pages().length).toBe(1);
+  });
+
+  for (const href of ['javascript:alert(1)', 'data:text/html,x', '//other.example/', 'https://other.example/']) {
+    test(`no link for ${href}`, async ({ page, replay }) => {
+      const server = await replay({ labels: { intro: 'Read', back: { href, text: 'Back' } } });
+      await open(page, server);
+      await expect(page.locator('.replay-intro')).toHaveText('Read');
+      await expect(page.locator('a')).toHaveCount(0);
+    });
+  }
+
+  test('the link and the language stay beside the message when frames.json cannot be read', async ({ page, replay }) => {
+    const server = await replay({ frames: { version: 2 }, labels: readJson('labels-two.json') });
+    await page.goto(`${server.origin}${PREFIX}?lang=fr`);
+    await expect(page.getByRole('alert')).toHaveText('frames.json: "version" must be 1');
+    await expect(page.getByRole('alert')).toHaveAttribute('lang', 'en');
+    await expect(page.locator('#pairsketch-replay > :first-child')).toHaveText('Retour au projet');
+    await expect(link(page)).toHaveAttribute('href', `${server.origin}/projets/`);
+    await expect(page).toHaveTitle(readJson('labels-two.json').title);
+    expect(await htmlLang(page)).toBe('fr');
+    await expect(page.getByRole('slider')).toHaveCount(0);
+    await expect(rootOf(page)).not.toHaveAttribute('data-frame-count');
+  });
+});
+
+test.describe('replay page: dark mode', () => {
+  const texts: [string, number][] = [
+    ['.replay-back', 1],
+    ['.replay-intro', 1],
+    ['.replay-bar button', 1],
+    ['.replay-count', 1],
+    ['.reset-zoom-button', 1],
+    ['.scroll-back-to-content', 1],
+  ];
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`every text of the page is readable in ${colorScheme} mode`, async ({ page, replay }) => {
+      await page.emulateMedia({ colorScheme });
+      const server = await replay({ labels: readJson('labels-two.json') });
+      await open(page, server);
+      await dragAway(page);
+      await expect(page.locator('.scroll-back-to-content')).toBeVisible();
+      for (const [selector, count] of texts) await expectReadable(page, selector, count);
+    });
+
+    test(`the problem message is readable in ${colorScheme} mode`, async ({ page, replay }) => {
+      await page.emulateMedia({ colorScheme });
+      const server = await replay({ frames: { version: 2 } });
+      await page.goto(`${server.origin}${PREFIX}`);
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expectReadable(page, '.replay-problem', 1);
+    });
+  }
+
+  test('light is as before', async ({ page, replay }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    const server = await replay();
+    await open(page, server);
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('body')).toHaveCSS('color', 'rgb(27, 27, 31)');
+    await expect(page.locator('.replay-bar button')).toHaveCSS('color', 'rgb(59, 59, 209)');
+    await expect(page.locator('.replay-count')).toHaveCSS('color', 'rgb(107, 107, 118)');
+    await expect(editor(page)).not.toHaveClass(/theme--dark/);
+    await expect.poll(() => screenPixel(page, EMPTY_POINT.x, EMPTY_POINT.y)).toEqual([255, 255, 255]);
+  });
+
+  test('a change of the setting is followed, on the frame shown', async ({ page, replay }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    const server = await replay();
+    await open(page, server);
+    await cursor(page).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    const brightness = async () => Math.max(...(await screenPixel(page, EMPTY_POINT.x, EMPTY_POINT.y)));
+    const drawing = () => page.locator('.replay-canvas').screenshot();
+    await expect(rootOf(page)).toHaveAttribute('data-element-count', '4');
+    await page.waitForTimeout(500);
+    const before = await drawing();
+    for (const [colorScheme, dark] of [['dark', true], ['light', false]] as const) {
+      await page.emulateMedia({ colorScheme });
+      if (dark) await expect(editor(page)).toHaveClass(/theme--dark/);
+      else await expect(editor(page)).not.toHaveClass(/theme--dark/);
+      await expect.poll(brightness).toBe(dark ? 18 : 255);
+      await expect(page.locator('body')).toHaveCSS('background-color', dark ? 'rgb(18, 18, 18)' : 'rgb(255, 255, 255)');
+      await expect(page.locator('.replay-bar button')).toHaveCSS('background-color', dark ? 'rgb(18, 18, 18)' : 'rgb(255, 255, 255)');
+      await expect(page.locator('.replay-bar')).toHaveCSS('border-bottom-color', dark ? 'rgb(58, 58, 66)' : 'rgb(216, 216, 222)');
+      await expect(rootOf(page)).toHaveAttribute('data-frame', '3');
+      await expect(rootOf(page)).toHaveAttribute('data-element-count', '4');
+    }
+    await expect.poll(async () => (await drawing()).equals(before), { message: 'the drawing of frame 3 is back as it was' }).toBe(true);
+  });
+
+  test('a page opened in dark mode has a dark drawing', async ({ page, replay }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const server = await replay();
+    await open(page, server);
+    await expect(editor(page)).toHaveClass(/theme--dark/);
+    await expect.poll(() => screenPixel(page, EMPTY_POINT.x, EMPTY_POINT.y)).toEqual([18, 18, 18]);
+  });
+
+  test('dark from the first paint: before the script, and before the style sheet', async ({ page, replay }) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const server = await replay();
+    await page.route('**/*.js', (route) => route.abort());
+    await page.goto(`${server.origin}${PREFIX}`);
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(18, 18, 18)');
+    await page.route('**/*.css', (route) => route.abort());
+    await page.goto(`${server.origin}${PREFIX}`);
+    expect(Math.max(...(await screenPixel(page, 600, 400)))).toBeLessThan(40);
+  });
+});
+
+test.describe('replay page: buttons', () => {
+  for (const viewport of [DESKTOP, PHONE]) {
+    const wide = viewport.width === DESKTOP.width;
+    test(`only named buttons, and the way back to the drawing, at ${viewport.width} px`, async ({ page, replay }) => {
+      await page.setViewportSize(viewport);
+      const slow = { ...readJson('frames.json'), intervalMs: 60_000 };
+      const server = await replay({ frames: slow, labels: readJson('labels-two.json') });
+      await page.goto(`${server.origin}${PREFIX}?lang=fr`);
+      await expect(rootOf(page)).toHaveAttribute('data-frame-count', '5');
+      await expect(page.locator('canvas.interactive')).toHaveCount(1);
+      const zoom = wide ? ['button:Dézoomer', 'button:Réinitialiser le zoom', 'button:Zoomer'] : [];
+      const expected = (...more: string[]) => [...zoom, 'link:Retour au projet', 'slider:Image', ...more].sort();
+
+      await expect.poll(() => controls(page), { message: 'stopped' }).toEqual(expected('button:Lire'));
+      await expect(page.locator('.main-menu-trigger')).toBeHidden();
+      await expect(page.locator('.help-icon')).toBeHidden();
+      if (wide) {
+        const places = [];
+        for (const name of ['zoom-out-button', 'reset-zoom-button', 'zoom-in-button']) {
+          const { x, y } = (await page.locator(`.${name}`).boundingBox())!;
+          places.push([x, y]);
+        }
+        expect(places).toEqual([[16, 748], [52, 748], [112, 748]]);
+      }
+      const focused: string[] = [];
+      for (let step = 0; step < 12; step += 1) {
+        await page.keyboard.press('Tab');
+        focused.push(await page.evaluate(() => document.activeElement?.className ?? ''));
+      }
+      expect(focused.filter((name) => /main-menu-trigger|help-icon/.test(String(name)))).toEqual([]);
+
+      await page.locator('.replay-bar button').click();
+      await expect.poll(() => controls(page), { message: 'playing' }).toEqual(expected('button:Mettre en pause'));
+
+      await dragAway(page);
+      const way = page.getByRole('button', { name: 'Revenir au contenu', exact: true });
+      await expect(way).toBeVisible();
+      await expect
+        .poll(() => controls(page), { message: 'dragged' })
+        .toEqual(expected('button:Mettre en pause', 'button:Revenir au contenu'));
+      await way.click();
+      await expect(way).toHaveCount(0);
+    });
+  }
+
+  test('at 390 px the bar of the menu button leaves no look and takes no pointer', async ({ page, replay }) => {
+    await page.setViewportSize(PHONE);
+    const server = await replay();
+    await open(page, server);
+    const bar = page.locator('.App-bottom-bar > .Island');
+    await expect(bar).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(bar).toHaveCSS('box-shadow', 'none');
+    const box = (await bar.boundingBox())!;
+    const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, {
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+    });
+    expect(under).toBe('CANVAS');
+  });
+});
+
+test.describe('replay page: without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  for (const viewport of [DESKTOP, PHONE]) {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      test(`both sentences are inside the first screen at ${viewport.width} px, ${colorScheme}`, async ({ page, replay }) => {
+        await page.setViewportSize(viewport);
+        await page.emulateMedia({ colorScheme });
+        const server = await replay();
+        await page.goto(`${server.origin}${PREFIX}`);
+        for (const [lang, sentence] of Object.entries(SENTENCES)) {
+          const paragraph = page.locator(`noscript p[lang="${lang}"]`);
+          await expect(paragraph).toHaveText(sentence);
+          const box = (await paragraph.boundingBox())!;
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.y).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+          expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+        }
+        const size = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]);
+        expect(size, 'nothing to scroll to').toEqual([viewport.width, viewport.height]);
+        await expectReadable(page, '.replay-noscript', 2);
+      });
+    }
+  }
+});
+
+test.describe('replay page: with JavaScript', () => {
+  test('the sentences are not shown', async ({ page, replay }) => {
+    const server = await replay();
+    await open(page, server);
+    for (const sentence of Object.values(SENTENCES)) await expect(page.getByText(sentence)).not.toBeVisible();
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain('JavaScript');
+  });
+});
+
+test.describe('replay page: phone width', () => {
+  const long = 'x'.repeat(200);
+  for (const [name, labels] of [
+    ['ordinary', readJson('labels-two.json')],
+    ['long unbroken', { intro: long, back: { href: '/', text: long } }],
+  ] as const) {
+    test(`no sideways scroll at 390 px with ${name} link back and intro`, async ({ page, replay }) => {
+      await page.setViewportSize(PHONE);
+      const server = await replay({ labels });
+      await open(page, server);
+      await expect(link(page)).toBeVisible();
+      await expect(page.locator('.replay-intro')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

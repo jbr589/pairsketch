@@ -1,0 +1,19 @@
+{
+  "lang": "fr",
+  "title": "Relecture en deux langues",
+  "intro": "La fixture, rejouée pas à pas.",
+  "play": "Lire",
+  "pause": "Mettre en pause",
+  "frame": "Image",
+  "back": { "href": "../../projets/", "text": "Retour au projet" },
+  "translations": {
+    "en": {
+      "title": "Replay in two languages",
+      "intro": "The fixture, played back step by step.",
+      "play": "Play it",
+      "pause": "Hold",
+      "frame": "Step",
+      "back": { "href": "../../projects/", "text": "Back to the project" }
+    }
+  }
+}
