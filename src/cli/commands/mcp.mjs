@@ -1,4 +1,4 @@
-// `pairsketch mcp`: serves MCP over stdio, for an agent that wants to see the boards of a directory.
+// `pairsketch mcp`: serves MCP over stdio, for an agent that sees and draws on the boards of a directory.
 
 import { realpath, stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
@@ -9,8 +9,8 @@ import { serveMcp } from '../../mcp/index.mjs';
 const USAGE = `usage: pairsketch mcp --dir <dir>
 
 An MCP server over stdio, started by an MCP client: it lists, reads and shows the boards of the
-directory, and writes none. To show one, it needs \`pairsketch serve\` on the same directory, and the
-board open in a browser.
+directory, creates them and draws on them. To show one, it needs \`pairsketch serve\` on the same
+directory, and the board open in a browser; the rest needs neither.
 
 options:
   --dir <dir>   directory of .excalidraw scenes (required)

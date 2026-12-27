@@ -56,7 +56,7 @@ function refusalOf(slug, refusal, ids) {
   if (refusal === 'failed') {
     return new Refusal(`The tab of the board "${slug}" could not draw it: ask for a smaller part with "around", or run \`pairsketch lint\` on the file and correct it.`);
   }
-  if (refusal === 'empty') return new Refusal(`The board "${slug}" is empty: draw something in its file, then call view_board again.`);
+  if (refusal === 'empty') return new Refusal(`The board "${slug}" is empty: draw something on it, then call view_board again.`);
   if (refusal === 'unknown-ids') {
     const more = ids.length > MAX_NAMED ? ` and ${ids.length - MAX_NAMED} more` : '';
     return new Refusal(`The board "${slug}" has no live element ${ids.slice(0, MAX_NAMED).map(quote).join(', ')}${more}: take the ids of "around" from read_board.`);

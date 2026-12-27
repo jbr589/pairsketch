@@ -23,4 +23,7 @@ Boards are Excalidraw files in `boards/<slug>.excalidraw`, shown live in the bro
 - Create shapes with `pairsketch add <slug> --dir boards rect|ellipse|diamond|text|arrow ...`
   and run `pairsketch lint --check boards` after every batch.
 - If you have the `view_board` tool (MCP server `pairsketch mcp`), look at the board with it after
-  every batch, correct what is wrong, and look again. It only shows: go on drawing in the file.
+  every batch, correct what is wrong, and look again. The tools of the same server that draw
+  (`create_board`, `add_elements`, `change_elements`, `erase_elements`) write in the same file, with
+  these rules followed for you: use them when you cannot edit files, or to move a shape with its
+  label and its arrows. They add no image. Re-read the file after them.

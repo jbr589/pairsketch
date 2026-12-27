@@ -2,88 +2,25 @@
 // protocol, and by hand where the client would hide something.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   lstat, readdir, readFile, realpath, rm,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, test } from 'node:test';
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { socketPathOf } from '../../../src/server/socket.mjs';
 import { idx, PACKAGE_ROOT, rect } from '../../fixtures/unit/builders.mjs';
 import {
   readText, runCli, seedBoard, startServe, withDir,
 } from '../../fixtures/unit/cli-harness.mjs';
+import {
+  FORMS, isSocket, refusal, startMcp, withClient, withServe,
+} from '../../fixtures/unit/mcp-kit.mjs';
 import { sleep, subscribe, until } from '../../fixtures/unit/server-harness.mjs';
 import { nextView, PICTURE, postPicture, SAID } from '../../fixtures/unit/view-kit.mjs';
 
-const CLI = path.join(PACKAGE_ROOT, 'src', 'cli', 'pairsketch.mjs');
-/** How a client opens, by the form of the protocol. */
-const FORMS = { initialize: { mode: 'legacy' }, '2026-07-28': { mode: { pin: '2026-07-28' } } };
-const TOOLS = ['list_boards', 'read_board', 'view_board'];
+const TOOLS = ['list_boards', 'read_board', 'view_board', 'create_board', 'add_elements', 'change_elements', 'erase_elements'];
 const scene = { elements: [rect('box-a', { index: idx(0) })], appState: { name: 'Plan' } };
-
-/** Runs `fn(call, client)` with the command started by the official client. */
-async function withClient(dir, form, fn) {
-  const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp', '--dir', dir], stderr: 'pipe' });
-  let log = '';
-  transport.stderr.on('data', (chunk) => { log += chunk; });
-  const client = new Client({ name: 'judge', version: '1.0.0' }, { versionNegotiation: FORMS[form] });
-  await client.connect(transport);
-  try {
-    return await fn((name, input = {}) => client.callTool({ name, arguments: input }), client, () => log);
-  } finally {
-    await client.close();
-  }
-}
-
-const refusal = (result) => {
-  assert.equal(result.isError, true, JSON.stringify(result).slice(0, 300));
-  assert.deepEqual(result.content.map(({ type }) => type), ['text']);
-  const [{ text }] = result.content;
-  assert.ok(!/\n|\bat .+:\d+:\d+|node:|\.mjs/.test(text), `one sentence, without a stack: ${text}`);
-  return text;
-};
-
-/** The command started by hand, with an environment of its own. */
-function startMcp(dir, env = {}) {
-  const child = spawn(process.execPath, [CLI, 'mcp', '--dir', dir], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const out = { stdout: '', stderr: '' };
-  child.stdout.on('data', (chunk) => { out.stdout += chunk; });
-  child.stderr.on('data', (chunk) => { out.stderr += chunk; });
-  const exited = once(child, 'exit').then(([code, signal]) => ({ code, signal }));
-  const send = (message) => child.stdin.write(typeof message === 'string' ? `${message}\n` : `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
-  const answers = () => out.stdout.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line));
-  const open = () => {
-    send({ id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'judge', version: '1' } } });
-    send({ method: 'notifications/initialized' });
-  };
-  const call = async (id, name, input) => {
-    send({ id, method: 'tools/call', params: { name, arguments: input } });
-    return (await until(() => answers().find((answer) => answer.id === id), { label: `the answer ${id}`, ms: 8000 })).result;
-  };
-  return { child, out, exited, send, answers, open, call };
-}
-
-/** `serve` on a directory, and what a tab needs to connect to it. */
-async function withServe(dir, fn, args = []) {
-  const served = await startServe(['--dir', dir, '--port', '0', ...args]);
-  const url = new URL(served.firstLine.slice(served.firstLine.indexOf(' at http') + 4));
-  const token = url.hash.slice('#token='.length);
-  const socketPath = await socketPathOf(await realpath(dir));
-  let more = '';
-  for (const stream of [served.child.stdout, served.child.stderr]) stream.on('data', (chunk) => { more += chunk; });
-  const env = { port: Number(url.port), clients: [] };
-  try {
-    return await fn({ served, token, env, socketPath, lines: () => more.split('\n').filter((line) => line !== '') });
-  } finally {
-    for (const client of env.clients) client.terminate();
-    await served.stop();
-  }
-}
-const isSocket = (socketPath) => lstat(socketPath).then((entry) => entry.isSocket(), () => false);
 
 describe('D1 the command', () => {
   test('without --dir, or with something else, exit code 2; not a directory, 1; nothing on standard output', async () => {
@@ -105,7 +42,7 @@ describe('D1 the command', () => {
   });
 
   for (const form of Object.keys(FORMS)) {
-    test(`a client that opens with ${form} lists the three tools, and calls them`, async () => {
+    test(`a client that opens with ${form} lists the seven tools, and calls those that read`, async () => {
       await withDir(async ({ dir }) => {
         await seedBoard(dir, 'plan', scene);
         await withClient(dir, form, async (call, client) => {
@@ -114,10 +51,12 @@ describe('D1 the command', () => {
           const { tools } = await client.listTools();
           assert.deepEqual(tools.map(({ name }) => name), TOOLS);
           for (const { name, annotations, inputSchema } of tools) {
-            assert.equal(annotations.readOnlyHint, true, name);
+            const reads = ['list_boards', 'read_board', 'view_board'].includes(name);
+            assert.equal(annotations.readOnlyHint, reads, name);
+            assert.equal(annotations.destructiveHint, reads ? undefined : ['change_elements', 'erase_elements'].includes(name), name);
             assert.equal(inputSchema.additionalProperties, false, name);
           }
-          assert.deepEqual(tools.map(({ inputSchema }) => Object.keys(inputSchema.properties)), [[], ['slug', 'after'], ['slug', 'around']], 'no tool takes a path');
+          assert.deepEqual(tools.map(({ inputSchema }) => Object.keys(inputSchema.properties)), [[], ['slug', 'after'], ['slug', 'around'], ['slug', 'title'], ['slug', 'elements'], ['slug', 'changes'], ['slug', 'ids']], 'no tool takes a path');
           assert.equal((await call('list_boards')).content[0].text, '1 board, each with its title:\nplan: "Plan"');
           assert.match((await call('read_board', { slug: 'plan' })).content[0].text, /^Board "plan", title "Plan": 1 live element, .*\n\{"id":"box-a",/);
           assert.match(refusal(await call('view_board', { slug: 'plan' })), /^No `pairsketch serve` can be reached for this directory: /);

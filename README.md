@@ -9,8 +9,8 @@ The drawing is one `.excalidraw` file per board in a directory you choose. A sma
 shows it in the browser and writes the human's edits back to the same file. An agent (or you, in
 a text editor) edits the file; the browser follows within a second. No plugin and no protocol to
 learn: the file is the canvas, and an agent draws in the file. The images of a board are ordinary
-image files in a folder beside it. An optional [MCP server](#let-an-agent-see-a-board-mcp) is there
-for one thing that a file does not give: to see the board as a picture.
+image files in a folder beside it. An optional [MCP server](#a-second-way-in-mcp) is a second way in:
+for an agent that has no file tools, and for any agent to see the board as a picture.
 
 ![A user draws a rectangle and writes "draw me something" in it; an agent reads the request in the file, erases it and draws a scene inside the rectangle; the user then leaves a note, "make the roof a triangle", and a second agent session redraws the roof](docs/demo.gif)
 
@@ -74,20 +74,23 @@ canvas, and the agent draws through a protocol. pairsketch goes the other way:
 
 | Project | Licence | Approach |
 |---|---|---|
-| pairsketch (this project) | Apache-2.0 | File-first: the agent edits the scene file; a local server syncs it with the browser; an MCP server that only reads and shows a board |
+| pairsketch (this project) | Apache-2.0 | File-first: the agent edits the scene file; a local server syncs it with the browser; an optional MCP server shows the board, and draws in the same file |
 | [yctimlin/mcp_excalidraw](https://github.com/yctimlin/mcp_excalidraw) | MIT | MCP server between the agent and the canvas; also a Claude Code skill, WebSocket sync and headless rendering |
 | [excalidraw/excalidraw-mcp](https://github.com/excalidraw/excalidraw-mcp) | MIT (`package.json`) | MCP app that shows an Excalidraw drawing as a widget in the chat; the repository is published by the `excalidraw` organization |
 
 The two other projects are good at what they set out to do; pairsketch simply takes the other side
-of the same problem: its agent draws in the file, and its MCP server is there to see. The facts about
-the other two were checked on 2026-12-09 and may have changed since.
+of the same problem: the file is the canvas, for its MCP server too, which draws in that file and
+keeps nothing of its own. The facts about the other two were checked on 2026-12-09 and may have
+changed since.
 
-## Let an agent see a board (MCP)
+## A second way in (MCP)
 
-An agent that edits the file does not see the result: a text that runs out of its box, or an arrow
-across a shape, goes unnoticed. `pairsketch mcp` is an [MCP](https://modelcontextprotocol.io) server
-over stdio that shows it the board. It draws nothing and writes to no board: the agent goes on
-drawing in the file, by hand or with `pairsketch add`.
+The file is the canvas, and an agent with file tools needs nothing else to draw. `pairsketch mcp` is an
+[MCP](https://modelcontextprotocol.io) server over stdio, a second way in, for two cases:
+
+- **To see a board.** An agent that edits the file does not see the result: a text that runs out of its
+  box, or an arrow across a shape, goes unnoticed. The server gives it a picture.
+- **An agent without file tools.** The server reads the board for it, and draws in the same file.
 
 ```sh
 pairsketch mcp --dir ./boards
@@ -113,7 +116,7 @@ Claude Code is not started from there):
 }
 ```
 
-It has three tools, all read-only. None takes a path: the directory is the one of the command.
+It has seven tools. None takes a path: the directory is the one of the command. Three only read:
 
 - `list_boards`: the boards of the directory, with their titles.
 - `read_board` (`slug`, `after`): the title of a board and its live elements, from the bottom of the
@@ -124,7 +127,23 @@ It has three tools, all read-only. None takes a path: the directory is the one o
   and names the images whose picture is not there yet. It shows the file as it is at that moment, and
   changes nothing on the page.
 
-`list_boards` and `read_board` need nothing else. **`view_board` sees a board only while it is open in
+Four write in the file of a board, with `pairsketch serve` running or not:
+
+- `create_board` (`slug`, `title`): a new, empty board. It never replaces one that exists.
+- `add_elements` (`slug`, `elements`): draws rectangles, ellipses, diamonds, texts and arrows between
+  two elements, as `pairsketch add` does, with a colour for the line and one for the inside.
+- `change_elements` (`slug`, `changes`): the position, the size, the text, the label or the colours of
+  elements. The label and the arrows of a shape follow it, and a shape stays large enough for its
+  label. An arrow that cannot follow stays as it is, and the answer names it.
+- `erase_elements` (`slug`, `ids`): erases elements, each with its label. The arrows that ended there
+  stay, no longer bound, and so does what was in an erased frame.
+
+A call takes 1 to 100 items and does all of them, or none: when one is refused, the answer names it and
+nothing is written. The answer also says what `pairsketch lint` finds on the elements that were
+touched. These tools add no image and draw no frame and no free line: that is for
+[`pairsketch add ... image`](#command-line), the file, or the human.
+
+All but `view_board` need nothing else. **`view_board` sees a board only while it is open in
 a browser**: `pairsketch serve` must run on the same directory, and the open tab makes the picture.
 There is no hidden browser. When it cannot see, the tool says why and what to do. A browser puts to
 sleep a tab that is not in front, so bring it to the front when it does not answer.
@@ -173,7 +192,8 @@ The server is a local tool, and it is built as if a hostile web page were open i
   is repeatable, accepts only plain `http(s)` origins, and never accepts `*`.
 - **Files.** Board names are slugs (`a-z`, `0-9`, `-`); the directory is flat, with one folder of
   images beside a board that has some; symbolic links are
-  refused for reading and writing; writes are atomic (temporary file, then rename).
+  refused for reading and writing; writes are atomic (temporary file, then rename). The writers of
+  pairsketch [take turns](#not-a-crdt) with a hidden file beside the board.
 - **Images.** `/api/boards/<slug>/images/<name>` reads and stores the pictures, behind the same
   checks as the rest of `/api/*` (`Host`, `Origin` for a write, token), made before the disk is
   touched. A name follows [one strict rule](#images), so it cannot leave the folder; neither the
@@ -197,7 +217,9 @@ The server is a local tool, and it is built as if a hostile web page were open i
   content security policy (no external host, no `eval`).
 - **An agent that reads a board.** What is written on a board is content that somebody drew. The MCP
   server tells the agent so, gives no link that a browser may not follow, and only counts `iframe`
-  elements. That is advice to the agent, not a barrier.
+  elements. That is advice to the agent, not a barrier. The tools that draw write only in the boards of
+  the directory given to the command, and set no link; an MCP client is told which of them change or
+  erase what is there, so that it can ask you first.
 - **Limits.** WebSocket frames are capped at 4 MiB, a picture at 4 MiB, the picture of a board made by
   the page at 3 MiB, and any other request body at 16 KiB (1 MiB on the Unix socket).
 
@@ -225,6 +247,14 @@ with a tombstone for deletions. It is **not** a CRDT and does not pretend to be.
    rewrite from memory is the risky case), keep `pairsketchRevision` as it is, work in small
    batches, delete with `isDeleted`, and run `pairsketch lint` after each batch. The bundled
    [skill](#agent-skill) says exactly this.
+
+**The writers of pairsketch take turns.** `serve`, `mcp`, `add` and `lint --fix` each hold a lock,
+`.<slug>.excalidraw.lock` beside the board, from the reading of the file to its writing: several calls
+at once, or an edit of the human on another element meanwhile, are all kept. A lock that a killed
+process left is removed by the next writer after 5 seconds. A writer whose turn has not come after 15
+seconds gives up: a tool refuses, `add` and `lint --fix` exit with 1, and `serve` keeps the edit of the
+human, says so on the page, and tries again. A program that edits the file by itself takes no turn: for
+it, the remedy above stays.
 
 Showing a board never rewrites it: opening a board, leaving the page open, or looking at it with
 `view_board`, causes no write. Two things do: a real edit by the human, and a stale copy, written by
@@ -316,7 +346,7 @@ pairsketch mcp   --dir <dir>
   `--dry-run` only names them. A file changed in the last 10 minutes is kept, because its element
   may not be written yet; a link, or a file whose name is outside the rule, is never touched.
   Nothing is removed when the board cannot be read, or has invalid elements or duplicate ids.
-- `mcp`: an [MCP server](#let-an-agent-see-a-board-mcp) over stdio, started by the agent's harness.
+- `mcp`: an [MCP server](#a-second-way-in-mcp) over stdio, started by the agent's harness.
   `--dir` is required. Its log goes to standard error, and it ends when its input is closed.
 
 ## Export
@@ -378,8 +408,9 @@ back the same way. Also lost: rotation, hand-drawn roughness, hatching and cross
 [`skill/SKILL.md`](skill/SKILL.md) teaches an agent the rules above in a few paragraphs: re-read
 before editing, edit surgically, never touch `version` or `pairsketchRevision`, delete with
 `isDeleted`, arrows in deltas, bindings on both sides, text widths, `pairsketch add` to create and
-`pairsketch lint` after each batch, then a look with `view_board` when the agent has it. It is
-written without reference to any particular agent harness.
+`pairsketch lint` after each batch, then a look with `view_board` when the agent has it. It also says
+when the MCP tools that draw are useful. It is written without reference to any particular agent
+harness.
 [`skill/AGENTS.snippet.md`](skill/AGENTS.snippet.md) is a shorter version to paste into an
 `AGENTS.md`.
 
@@ -398,7 +429,7 @@ npx @jbr589/pairsketch lint --check boards/
 
 - Images are PNG, JPEG, WebP or GIF, of 4 MiB at most; no SVG. `export --flat`, `export --frames`
   and the replay page leave them out.
-- An agent sees a board (`view_board`) only while it is open in a browser.
+- An agent sees a board (`view_board`) only while it is open in a browser. The MCP tools add no image.
 - Text falls back to a system font in two cases: the "Normal" family (Liberation Sans) is not bundled, and
   neither is any font for Chinese, Japanese and Korean, which the bundled fonts do not cover.
 - Only Linux is tested. The code avoids platform-specific calls, but nothing is claimed for

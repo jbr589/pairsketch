@@ -7,6 +7,7 @@ import {
   link, lstat, mkdir, open, readdir, rename, unlink,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   decodeDataUrl, embeddedFile, imageProblem, isImageName, MAX_IMAGE_BYTES, parseScene,
 } from '../scene/index.mjs';
@@ -117,9 +118,10 @@ const temporaryPathFor = (abs) => path.join(path.dirname(abs), `.${path.basename
  * racing with it is never mistaken for ours.
  * @param {string} abs
  * @param {string} text
+ * @param {() => Promise<void>} [beforeRename] what is checked last: when it throws, nothing is written
  * @returns {Promise<string>}
  */
-export async function writeBoardAtomic(abs, text) {
+export async function writeBoardAtomic(abs, text, beforeRename) {
   const before = await lstat(abs);
   if (before.isSymbolicLink() || !before.isFile()) throw Object.assign(new Error('target is not a regular file'), { code: 'EREFUSED' });
   const keep = before.mode & 0o777;
@@ -137,11 +139,189 @@ export async function writeBoardAtomic(abs, text) {
     }
     const current = await lstat(abs);
     if (current.isSymbolicLink() || !current.isFile()) throw Object.assign(new Error('target is not a regular file'), { code: 'EREFUSED' });
+    await beforeRename?.();
     await rename(temporary, abs);
     return signature;
   } catch (error) {
     await unlink(temporary).catch(() => {});
     throw error;
+  }
+}
+
+/** A lock seen unchanged for this long is the one of a writer that died: a write takes a few milliseconds. */
+export const LOCK_DEAD_MS = 5_000;
+/** Longest wait for a turn: well above the age of a dead lock, so that nobody gives up just before it is free. */
+export const TURN_WAIT_MS = 15_000;
+/** Times a change is made again because the file, or the lock, changed under it. */
+const CHANGE_TRIES = 5;
+/** What is read of a lock: more than any of ours has. */
+const LOCK_BYTES = 200;
+
+/** @param {string} abs a board file @returns {string} */
+export const lockPathOf = (abs) => path.join(path.dirname(abs), `.${path.basename(abs)}.lock`);
+
+/** @param {string} code @param {string} message */
+const coded = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * Creates a lock. False when there is one already.
+ * @param {string} lock
+ * @param {string} text
+ * @returns {Promise<boolean>}
+ */
+async function createLock(lock, text) {
+  let handle;
+  try {
+    handle = await open(lock, 'wx', 0o644);
+  } catch (error) {
+    if (/** @type {any} */ (error)?.code === 'EEXIST') return false;
+    throw error;
+  }
+  try {
+    await handle.writeFile(text);
+  } catch (error) {
+    await unlink(lock).catch(() => {});
+    throw error;
+  } finally {
+    await handle.close();
+  }
+  return true;
+}
+
+/**
+ * What tells a lock from any other: its text, and its signature for one whose writer died before
+ * it wrote the text. Null when there is no lock.
+ * @param {string} lock
+ * @returns {Promise<{ text: string, identity: string } | null>}
+ */
+async function readLock(lock) {
+  /** @type {string} */
+  let signature;
+  try {
+    signature = signatureOf(await lstat(lock));
+  } catch (error) {
+    if (/** @type {any} */ (error)?.code === 'ENOENT') return null;
+    throw error;
+  }
+  /** @type {import('node:fs/promises').FileHandle | undefined} */
+  let handle;
+  let text = '';
+  try {
+    handle = await open(lock, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(LOCK_BYTES), 0, LOCK_BYTES, 0);
+    text = buffer.toString('latin1', 0, bytesRead);
+  } catch {
+    // Not one of ours, or gone: its signature is enough.
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+  return { text, identity: `${signature} ${text}` };
+}
+
+/**
+ * @typedef {{ check(): Promise<void>, end(): Promise<void> }} Turn `check` throws when the lock is no longer the one of this turn
+ */
+
+/**
+ * Creates a lock, or waits until it can. The age of the lock in the way is counted here, on the
+ * clock of this process, from the moment it was first seen: the clock of the disk may be another.
+ * @param {string} lock
+ * @param {number} deadline on the clock of `performance.now()`
+ * @param {AbortSignal | undefined} signal
+ * @returns {Promise<Turn>}
+ */
+async function hold(lock, deadline, signal) {
+  // The process id is for a human who finds the file: in a container it may name another process.
+  const mine = `${process.pid} ${randomBytes(16).toString('hex')}\n`;
+  signal?.throwIfAborted();
+  /** @type {string | null} */
+  let seen = null;
+  let since = 0;
+  while (!(await createLock(lock, mine))) {
+    const now = performance.now();
+    const identity = (await readLock(lock))?.identity ?? null;
+    if (identity !== null && identity === seen && now - since >= LOCK_DEAD_MS) {
+      // Those who wait may all find it dead at once: one at a time looks again and removes it, so
+      // that none removes the new lock of another.
+      const alone = await hold(`${lock}.takeover`, deadline, signal);
+      try {
+        if ((await readLock(lock))?.identity === identity) {
+          await unlink(lock).catch((error) => {
+            if (error?.code !== 'ENOENT') throw error;
+          });
+        }
+      } finally {
+        await alone.end();
+      }
+      continue;
+    }
+    if (identity !== seen) {
+      seen = identity;
+      since = performance.now();
+    }
+    if (now >= deadline) throw coded('LOCKED', `another program has kept ${path.basename(lock)} for ${TURN_WAIT_MS / 1000} seconds`);
+    await delay(5 + Math.random() * 15, undefined, { signal });
+  }
+  const isMine = async () => (await readLock(lock))?.text === mine;
+  return {
+    async check() {
+      if (!(await isMine())) throw coded('LOCK_LOST', `${path.basename(lock)} was taken over by another program`);
+    },
+    async end() {
+      // One that cannot be removed holds the others for LOCK_DEAD_MS, no more.
+      if (await isMine().catch(() => false)) await unlink(lock).catch(() => {});
+    },
+  };
+}
+
+/**
+ * The turn of this writer on a board. Every writer of pairsketch takes one, from its reading of
+ * the board to its rename, so that it never replaces a write that it did not read. Rejects when the
+ * lock cannot be created, and with the code `LOCKED` when the turn does not come in time.
+ * @param {string} abs the board file
+ * @param {AbortSignal} [signal] ends the wait
+ * @returns {Promise<Turn>}
+ */
+export const takeTurn = (abs, signal) => hold(lockPathOf(abs), performance.now() + TURN_WAIT_MS, signal);
+
+/**
+ * Changes a board file in one turn: `change` gets what the file holds and says what to write, or
+ * null for nothing. It is called again when the file changed before the write, by a program that
+ * takes no turn. When there is no turn, `change` is still asked, so that what is wrong with the
+ * board itself is said first.
+ * @template T
+ * @param {string} abs
+ * @param {(read: ReadResult) => { text: string | null, result: T } | Promise<{ text: string | null, result: T }>} change
+ * @param {AbortSignal} [signal] ends the wait for the turn
+ * @returns {Promise<T>}
+ */
+export async function changeBoard(abs, change, signal) {
+  for (let left = CHANGE_TRIES - 1; ; left -= 1) {
+    /** @type {Turn} */
+    let turn;
+    try {
+      turn = await takeTurn(abs, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const { text, result } = await change(await readBoardText(abs));
+      if (text === null) return result;
+      throw error;
+    }
+    try {
+      const read = await readBoardText(abs);
+      const { text, result } = await change(read);
+      if (text !== null) {
+        await writeBoardAtomic(abs, text, async () => {
+          if (!read.ok || await probeSignature(abs) !== read.signature) throw coded('CHANGED', `${path.basename(abs)} changes all the time`);
+          await turn.check();
+        });
+      }
+      return result;
+    } catch (error) {
+      if (left === 0 || !['CHANGED', 'LOCK_LOST'].includes(/** @type {any} */ (error)?.code)) throw error;
+    } finally {
+      await turn.end();
+    }
   }
 }
 

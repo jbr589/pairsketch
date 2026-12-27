@@ -15,7 +15,7 @@ import {
   decodeDataUrl, embeddedFile, imageProblem, isImageName, lintScene, liveImages, parseScene, repairIndices, serializeScene, usedImages,
 } from '../../scene/index.mjs';
 import {
-  checkImagesFolder, findImage, listImages, readBoardText, writeBoardAtomic,
+  changeBoard, checkImagesFolder, findImage, listImages, readBoardText,
 } from '../../server/files.mjs';
 import { BOARD_EXTENSION, imagesFolderOf } from '../../server/guards.mjs';
 
@@ -49,7 +49,7 @@ async function expand(given) {
  * @param {import('../../scene/scene.mjs').Scene} scene
  * @returns {Promise<Diagnostic[]>}
  */
-async function lintImages(file, { elements, files }) {
+export async function lintImages(file, { elements, files }) {
   /** @type {Diagnostic[]} */
   const out = [];
   const folder = imagesFolderOf(file);
@@ -110,25 +110,37 @@ async function analyse(file, text) {
 }
 
 /**
+ * The index rules of a scene file repaired.
+ * @param {string} text
+ * @returns {{ text: string | null, result: { fixed: number } | { refusal: string } }} the text to write, or null
+ */
+function repair(text) {
+  const { scene, warnings } = parseScene(text);
+  if (scene === null) return { text: null, result: { refusal: 'not a readable scene, nothing to fix' } };
+  if (warnings.some((warning) => warning.rule === 'element/invalid' || warning.rule === 'element/duplicate-id')) {
+    return { text: null, result: { refusal: 'has elements that cannot be kept (invalid or duplicate ids), not rewriting it' } };
+  }
+  const { elements, changes } = repairIndices(scene.elements);
+  if (changes.length === 0) return { text: null, result: { fixed: 0 } };
+  return { text: serializeScene({ elements, appState: scene.appState, files: scene.files }), result: { fixed: changes.length } };
+}
+
+/**
  * Repairs the index rules of one file. Returns the number of elements re-indexed.
  * @param {string} file
  * @param {string} text
  * @returns {Promise<{ fixed: number } | { refusal: string }>}
  */
 async function fixIndices(file, text) {
-  const { scene, warnings } = parseScene(text);
-  if (scene === null) return { refusal: 'not a readable scene, nothing to fix' };
-  if (warnings.some((warning) => warning.rule === 'element/invalid' || warning.rule === 'element/duplicate-id')) {
-    return { refusal: 'has elements that cannot be kept (invalid or duplicate ids), not rewriting it' };
-  }
-  const { elements, changes } = repairIndices(scene.elements);
-  if (changes.length === 0) return { fixed: 0 };
+  const first = repair(text);
+  // Only a write needs a turn.
+  if (first.text === null) return first.result;
   try {
-    await writeBoardAtomic(file, serializeScene({ elements, appState: scene.appState, files: scene.files }));
+    return await changeBoard(file, (read) => (read.ok ? repair(read.text)
+      : { text: null, result: { refusal: `cannot read the file: ${read.reason} (${read.detail})` } }));
   } catch (error) {
     return { refusal: `cannot write: ${error instanceof Error ? error.message : String(error)}` };
   }
-  return { fixed: changes.length };
 }
 
 /**

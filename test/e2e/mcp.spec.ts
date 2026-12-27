@@ -1,82 +1,15 @@
 // An agent sees a board: the real `pairsketch mcp`, spoken to by the official client, `serve`, and
 // a real tab. The picture is judged on its pixels, found through the position that goes with it.
 
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { execFileSync } from 'node:child_process';
 import { rmSync, writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import {
-  BoardFile, canonical, CLI, decodePng, drawRectangle, type Elem, expect, expectElementCount, focusCanvas, imageElement, openBoard, putImage,
-  rectangle, rootOf, sleep, test as base, textElement, waitFor, waitForStableFile, type Pixels, type Server,
+  agentTest as test, BoardFile, canonical, CLI, drawRectangle, type Elem, expect, expectColour, expectElementCount, focusCanvas, imageElement,
+  type Look, openShown, putImage, rectangle, rootOf, sleep, textElement, waitFor, waitForStableFile, WHITE,
 } from './helpers';
 import { BLUE, GREEN, noisePng, png, RED } from '../fixtures/unit/pictures.mjs';
 
-type Look = { slug?: string; around?: string[] };
-interface Seen extends Pixels {
-  bytes: number;
-  text: string;
-  scale: number;
-  left: number;
-  top: number;
-  /** The colour at a position of the board. */
-  on: (x: number, y: number) => number[];
-  /** The colours along a segment of the board, one per pixel. */
-  along: (from: [number, number], to: [number, number]) => number[][];
-}
-
-const test = base.extend<{ call: (name: string, input: Elem) => Promise<any>; look: (input?: Look) => Promise<Seen>; refused: (input?: Look) => Promise<string> }>({
-  call: async ({ dir }, use) => {
-    const client = new Client({ name: 'judge', version: '1.0.0' });
-    await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp', '--dir', dir] }));
-    await use((name, input) => client.callTool({ name, arguments: input }));
-    await client.close();
-  },
-  look: async ({ call }, use) => {
-    await use(async (input = {}) => {
-      const { content, isError } = await call('view_board', { slug: 'alpha', ...input });
-      expect(isError, JSON.stringify(content).slice(0, 400)).not.toBe(true);
-      expect(content.map(({ type }: Elem) => type)).toEqual(['image', 'text']);
-      expect(content[0].mimeType).toBe('image/png');
-      const { text } = content[1];
-      const match = /^(\d+) x (\d+) pixels, scale (\S+) .* corner is at x = (\S+), y = (\S+) on the board/.exec(text) as RegExpExecArray;
-      expect(match, text).not.toBeNull();
-      const [width, height, scale, left, top] = match.slice(1).map(Number);
-      const bytes = Buffer.from(content[0].data, 'base64');
-      const pixels = decodePng(bytes);
-      expect([pixels.width, pixels.height]).toEqual([width, height]);
-      expect(Math.max(width, height)).toBeLessThanOrEqual(1568);
-      expect(scale).toBeLessThanOrEqual(2);
-      expect(bytes.length).toBeLessThanOrEqual(3 * 1024 * 1024);
-      const on = (x: number, y: number) => pixels.at(Math.round((x - left) * scale), Math.round((y - top) * scale));
-      const along = (from: [number, number], to: [number, number]) => {
-        const steps = Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) * scale);
-        return Array.from({ length: steps }, (_, n) => on(from[0] + ((to[0] - from[0]) * n) / steps, from[1] + ((to[1] - from[1]) * n) / steps));
-      };
-      return { ...pixels, bytes: bytes.length, text, scale, left, top, on, along };
-    });
-  },
-  refused: async ({ call }, use) => {
-    await use(async (input = {}) => {
-      const { content, isError } = await call('view_board', { slug: 'alpha', ...input });
-      expect(isError, JSON.stringify(content).slice(0, 200)).toBe(true);
-      expect(content.map(({ type }: Elem) => type)).toEqual(['text']);
-      return content[0].text;
-    });
-  },
-});
-
-/** Opens a board and waits for its scene: before it, the server does not have this tab yet. */
-const openShown = async (page: Page, server: Server, slug: string) => {
-  const root = await openBoard(page, server, slug);
-  await expect(root).not.toHaveAttribute('data-scene-revision', '0');
-  return root;
-};
-
-const WHITE = [255, 255, 255];
-const isColour = (pixel: number[], colour: readonly number[], tolerance = 2) => colour.every((value, channel) => Math.abs(pixel[channel] - value) <= tolerance);
-const expectColour = (pixel: number[], colour: readonly number[], what: string) =>
-  expect(isColour(pixel, colour), `${what}: ${pixel} instead of ${colour}`).toBe(true);
 const hex = (colour: readonly number[]) => `#${colour.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
 /** A shape filled with one colour, its edge included. */
 const block = (id: string, slot: number, x: number, y: number, colour: readonly number[], extra: Elem = {}) =>
