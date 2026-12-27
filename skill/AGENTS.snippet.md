@@ -22,3 +22,5 @@ Boards are Excalidraw files in `boards/<slug>.excalidraw`, shown live in the bro
   new file name, never the same one. `pairsketch lint` reports an image without its picture.
 - Create shapes with `pairsketch add <slug> --dir boards rect|ellipse|diamond|text|arrow ...`
   and run `pairsketch lint --check boards` after every batch.
+- If you have the `view_board` tool (MCP server `pairsketch mcp`), look at the board with it after
+  every batch, correct what is wrong, and look again. It only shows: go on drawing in the file.

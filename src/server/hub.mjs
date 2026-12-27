@@ -29,9 +29,10 @@ import {
   BOARD_EXTENSION, imagesFolderOf, resolveBoardPath,
 } from './guards.mjs';
 import {
-  createExclusive, isBoardFile, listBoardFiles, probeSignature, readBoardText, readImage, sha256, storeImage, touchImage,
+  createExclusive, isBoardFile, listBoards, probeSignature, readBoardText, readImage, sha256, storeImage, touchImage,
   writeBoardAtomic,
 } from './files.mjs';
+import { createViews } from './views.mjs';
 
 /** True for an `iframe` element, whatever its content: pairsketch forbids them all. @param {any} element */
 const isFrame = (element) => isObject(element) && element['type'] === 'iframe';
@@ -122,6 +123,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
   const boards = new Map();
   /** @type {Set<string>} */
   const reportedFiles = new Set();
+  const views = createViews();
   /** @type {string} */
   let root = '';
   /** @type {import('node:fs').FSWatcher | null} */
@@ -264,7 +266,7 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
 
   /**
    * One disk read, parsed. Kinds: ok, invalid, missing, refused, error.
-   * @param {Board} board
+   * @param {{ abs: string }} board
    * @returns {Promise<DiskRead>}
    */
   async function readDisk(board) {
@@ -775,8 +777,49 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
       return storeImage(imagesFolderOf(board.abs), name, bytes, files);
     },
 
+    /**
+     * The picture of a board, made by a tab that has it open. The file is read first, inside the
+     * queue, so that the tabs have what it holds now; the wait for them is outside the queue, and
+     * holds back no edit.
+     * @param {string} slug
+     * @param {string[] | undefined} around ids of the elements to show, or nothing for the whole board
+     * @param {AbortSignal} signal
+     * @returns {Promise<import('./views.mjs').ViewOutcome>}
+     */
+    async view(slug, around, signal) {
+      const board = boards.get(slug);
+      if (board !== undefined && board.subscribers.size > 0) {
+        const asked = await enqueue(board, async () => {
+          // The last tab left while this waited for its turn.
+          if (board.subscribers.size === 0) return { outcome: null };
+          const status = await syncFromDisk(board);
+          if (status !== 'same' && status !== 'changed') return { outcome: { refusal: status } };
+          const clients = [...board.subscribers];
+          if (clients.length === 0) return { outcome: null };
+          const live = /** @type {Memory} */ (board.memory).elements.filter((element) => element['isDeleted'] !== true && !isFrame(element));
+          if (live.length === 0) return { outcome: { refusal: 'empty' } };
+          const known = new Set(live.map((element) => element['id']));
+          const unknown = (around ?? []).filter((id) => !known.has(id));
+          if (unknown.length > 0) return { outcome: { refusal: 'unknown-ids', ids: unknown } };
+          const images = new Map(liveImages(live).map(({ id, fileId }) => [id, typeof fileId === 'string' ? fileId : null]));
+          return { outcome: views.ask(clients, { slug, around }, images, signal) };
+        });
+        if (asked === undefined) return { refusal: 'error' };
+        const outcome = await asked.outcome;
+        if (outcome !== null) return outcome;
+      }
+      const resolved = resolveBoardPath(root, slug);
+      const { kind } = 'abs' in resolved ? await readDisk(resolved) : { kind: 'missing' };
+      return { refusal: kind === 'ok' ? 'no-tab' : kind };
+    },
+
+    awaitsView: views.awaits,
+    answerView: views.answer,
+    failView: views.fail,
+
     /** @param {Client} client */
     release(client) {
+      views.release(client);
       for (const slug of client.subscriptions) {
         const board = boards.get(slug);
         if (!board) continue;
@@ -800,21 +843,13 @@ export function createHub({ log, pollIntervalMs, watch, locked = false }) {
 
     /** @returns {Promise<Array<{ slug: string, title: string }>>} */
     async list() {
-      const { slugs, skipped } = await listBoardFiles(root);
+      const { boards: found, skipped } = await listBoards(root);
       for (const { name, why } of skipped) {
         if (reportedFiles.has(name)) continue;
         reportedFiles.add(name);
         log(`pairsketch: WARN skipped ${JSON.stringify(name)}: ${why}`);
       }
-      return Promise.all(slugs.map(async (slug) => {
-        const resolved = resolveBoardPath(root, slug);
-        if (!('abs' in resolved)) return { slug, title: slug };
-        const result = await readBoardText(resolved.abs);
-        if (!result.ok) return { slug, title: slug };
-        const { scene } = parseScene(result.text);
-        const name = scene?.appState['name'];
-        return { slug, title: typeof name === 'string' && name.trim().length > 0 ? name : slug };
-      }));
+      return found;
     },
 
     /**

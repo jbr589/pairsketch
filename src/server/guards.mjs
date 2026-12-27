@@ -113,6 +113,41 @@ export function parseImageRoute(rawPath) {
   }
 }
 
+/** `/api/views/<id>`: the picture of a board that a tab was asked for. */
+const VIEW_ROUTE = /^\/api\/views\/([A-Za-z0-9_-]+)$/;
+
+/**
+ * The id that a raw request path names, or null when it is another path.
+ * @param {string} rawPath
+ * @returns {string | null}
+ */
+export const parseViewRoute = (rawPath) => VIEW_ROUTE.exec(rawPath)?.[1] ?? null;
+
+/** @param {unknown} value @returns {value is number} */
+const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * What a tab says of the picture it made, from the header that goes with it: JSON, percent-encoded.
+ * @param {unknown} header
+ * @returns {{ x: number, y: number, scale: number, missing: string[], missingCount: number } | null}
+ *   null when it is not in that form
+ */
+export function parseViewHeader(header) {
+  if (typeof header !== 'string') return null;
+  /** @type {any} */
+  let given;
+  try {
+    given = JSON.parse(decodeURIComponent(header));
+  } catch {
+    return null;
+  }
+  const { x, y, scale, missing, missingCount } = given ?? {};
+  if (![x, y, scale].every(isFiniteNumber) || scale <= 0) return null;
+  if (!Array.isArray(missing) || !missing.every((id) => typeof id === 'string')) return null;
+  if (!Number.isSafeInteger(missingCount) || missingCount < missing.length) return null;
+  return { x, y, scale, missing, missingCount };
+}
+
 /**
  * Folder of the pictures of a board, from the path of its file. No disk access.
  * @param {string} boardPath

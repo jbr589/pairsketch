@@ -8,7 +8,7 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  decodeDataUrl, embeddedFile, imageProblem, isImageName, MAX_IMAGE_BYTES,
+  decodeDataUrl, embeddedFile, imageProblem, isImageName, MAX_IMAGE_BYTES, parseScene,
 } from '../scene/index.mjs';
 import { BOARD_EXTENSION, SLUG_PATTERN } from './guards.mjs';
 
@@ -366,6 +366,31 @@ export async function listBoardFiles(rootReal) {
   }
   slugs.sort();
   return { slugs, skipped };
+}
+
+/**
+ * The title of a board: the name written in its file, else its slug.
+ * @param {string} slug
+ * @param {import('../scene/scene.mjs').Scene | null} scene
+ * @returns {string}
+ */
+export function titleOf(slug, scene) {
+  const name = scene?.appState['name'];
+  return typeof name === 'string' && name.trim().length > 0 ? name : slug;
+}
+
+/**
+ * The boards of the root with their titles, and the entries left out (see `listBoardFiles`).
+ * @param {string} rootReal
+ * @returns {Promise<{ boards: Array<{ slug: string, title: string }>, skipped: Array<{ name: string, why: string }> }>}
+ */
+export async function listBoards(rootReal) {
+  const { slugs, skipped } = await listBoardFiles(rootReal);
+  const boards = await Promise.all(slugs.map(async (slug) => {
+    const read = await readBoardText(path.join(rootReal, `${slug}${BOARD_EXTENSION}`));
+    return { slug, title: titleOf(slug, read.ok ? parseScene(read.text).scene : null) };
+  }));
+  return { boards, skipped };
 }
 
 /**

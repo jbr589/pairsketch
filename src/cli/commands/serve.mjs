@@ -1,11 +1,12 @@
 // `pairsketch serve`: serves a directory of scenes to the browser.
 
 import { randomBytes } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createServer, normalizeOrigin } from '../../server/index.mjs';
+import { socketPathOf } from '../../server/socket.mjs';
 
 /** @typedef {{ stdout: (text: string) => void, stderr: (text: string) => void }} CliIo */
 
@@ -143,6 +144,7 @@ export async function run(argv, io) {
       pollIntervalMs,
       watch: values['no-watch'] !== true,
       locked: values.locked === true,
+      socketPath: await socketPathOf(await realpath(root)),
       log: (line) => io.stderr(`${line}\n`),
     });
     const { url } = await server.listen();

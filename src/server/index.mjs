@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
+import { MAX_VIEW_BYTES } from '../scene/images.mjs';
 import { inspectImage, imageTypeOfName, MAX_IMAGE_BYTES } from '../scene/index.mjs';
 import { buildAssetWhitelist, MIME_TYPES } from './files.mjs';
 import {
@@ -15,11 +16,14 @@ import {
   isAllowedOrigin,
   normalizeOrigin,
   parseImageRoute,
+  parseViewHeader,
+  parseViewRoute,
   resolveAssetPath,
   resolveBoardPath,
   tokenMatches,
 } from './guards.mjs';
 import { createHub } from './hub.mjs';
+import { holdSocket } from './socket.mjs';
 import path from 'node:path';
 
 export {
@@ -40,6 +44,8 @@ const LISTEN_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 /** HTTP request bodies above this size get a 413 (a picture has its own limit, `MAX_IMAGE_BYTES`). */
 const MAX_BODY_BYTES = 16 * 1024;
+/** The same on the Unix socket: ids of elements, which have any length. */
+const MAX_ASK_BYTES = 1024 * 1024;
 /** Request bytes read and discarded past the limit, so the 413 reaches the client. */
 const MAX_DRAIN_BYTES = 1024 * 1024;
 /** The same for a picture: the source of a photograph easily has this size. */
@@ -121,10 +127,10 @@ export function printable(text) {
 }
 
 /**
- * Creates the local server.
+ * Creates the local server. With a `socketPath` it also answers `pairsketch mcp` there (see `socket.mjs`).
  * @param {{
  *   dir: string, appDir?: string, host?: string, port?: number, token: string | null,
- *   allowedOrigins?: string[], pollIntervalMs?: number, watch?: boolean, locked?: boolean,
+ *   allowedOrigins?: string[], pollIntervalMs?: number, watch?: boolean, locked?: boolean, socketPath?: string,
  *   log?: (line: string) => void,
  * }} options
  */
@@ -139,6 +145,7 @@ export function createServer(options) {
     pollIntervalMs = 1000,
     watch = true,
     locked = false,
+    socketPath,
     log: sink = () => {},
   } = options ?? /** @type {any} */ ({});
   if (typeof dir !== 'string' || dir.length === 0) throw new TypeError('createServer: "dir" is required');
@@ -171,6 +178,8 @@ export function createServer(options) {
   /** @type {Set<any>} */
   const sockets = new Set();
   let listening = false;
+  /** @type {ReturnType<typeof holdSocket> | null} */
+  let agentSocket = null;
 
   /**
    * Host and, for writes, Origin: the guards that run before anything else.
@@ -255,12 +264,92 @@ export function createServer(options) {
   }
 
   /**
+   * `POST` of the picture of a board, made by a tab that was asked for it.
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   * @param {string} pathname
+   * @returns {Promise<boolean>} false when the path is not the one of such a picture
+   */
+  async function handleView(req, res, pathname) {
+    const id = parseViewRoute(pathname);
+    if (id === null) return false;
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      sendJson(res, 405, { error: 'method not allowed' });
+      return true;
+    }
+    const unknown = { error: 'no picture is awaited under this id' };
+    if (!hub.awaitsView(id)) {
+      sendJson(res, 404, unknown);
+      return true;
+    }
+    const said = parseViewHeader(req.headers['x-pairsketch-view']);
+    if (said === null) {
+      sendJson(res, 400, { error: 'invalid X-Pairsketch-View header' });
+      return true;
+    }
+    const body = await readBody(req, MAX_VIEW_BYTES, MAX_IMAGE_DRAIN_BYTES);
+    if ('tooLarge' in body) {
+      res.setHeader('Connection', 'close');
+      sendJson(res, 413, { error: 'the picture is larger than 3 MiB' });
+      return true;
+    }
+    const found = inspectImage(body.bytes);
+    if (found === null || found.mimeType !== 'image/png' || !found.whole) {
+      sendJson(res, 415, { error: 'the bytes are not a whole PNG picture' });
+      return true;
+    }
+    const { width, height } = found;
+    // Another tab may have answered while the bytes came.
+    if (hub.answerView(id, { ...said, width, height, png: body.bytes.toString('base64') })) sendJson(res, 200, {});
+    else sendJson(res, 404, unknown);
+    return true;
+  }
+
+  /**
+   * The Unix socket: `POST /view` with `{ slug, around? }`, answered by a picture or by the code of
+   * a refusal. Its folder is the guard.
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   */
+  async function onSocketRequest(req, res) {
+    try {
+      if (req.method !== 'POST' || req.url !== '/view') {
+        sendJson(res, 404, { error: 'not found' });
+        return;
+      }
+      const gone = new AbortController();
+      res.on('close', () => gone.abort());
+      const body = await readBody(req, MAX_ASK_BYTES, MAX_DRAIN_BYTES);
+      /** @type {any} */
+      let asked = null;
+      try {
+        if ('bytes' in body) asked = JSON.parse(body.bytes.toString('utf8'));
+      } catch {
+        // refused below
+      }
+      const { slug, around } = asked ?? {};
+      if (typeof slug !== 'string' || !(around === undefined || (Array.isArray(around) && around.every((id) => typeof id === 'string')))) {
+        sendJson(res, 400, { error: 'the body must be { slug, around? }' });
+        return;
+      }
+      sendJson(res, 200, await hub.view(slug, around, gone.signal));
+    } catch {
+      if (res.destroyed) return;
+      log('pairsketch: WARN a request of `pairsketch mcp` failed with an internal error');
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+      else res.destroy();
+    }
+  }
+
+  /**
    * @param {import('node:http').IncomingMessage} req
    * @param {import('node:http').ServerResponse} res
    * @param {string} pathname
    */
   async function handleApi(req, res, pathname) {
     if (await handleImage(req, res, pathname)) return;
+    if (await handleView(req, res, pathname)) return;
     if (pathname !== '/api/boards') {
       sendJson(res, 404, { error: 'not found' });
       return;
@@ -507,6 +596,10 @@ export function createServer(options) {
         if (problem) sendError(problem.code, problem.message, slug);
         return;
       }
+      if (type === 'view-failed') {
+        hub.failView(client, message.id);
+        return;
+      }
       log(`pairsketch: WARN unknown message type ${JSON.stringify(String(type).slice(0, 40))}, ignored`);
     });
   }
@@ -533,12 +626,16 @@ export function createServer(options) {
       hosts = allowedHostsFor(origins);
       hub.start(root);
       listening = true;
+      // Not awaited: what it has to say comes after the address, which never waits for it.
+      if (socketPath !== undefined) agentSocket = holdSocket(socketPath, (req, res) => { void onSocketRequest(req, res); }, log);
       const shown = host === '::1' ? '[::1]' : host;
       return { url: `http://${shown}:${address.port}`, port: address.port };
     },
 
     async close() {
       hub.stop();
+      await agentSocket?.close();
+      agentSocket = null;
       for (const ws of sockets) ws.terminate();
       sockets.clear();
       await new Promise((resolve) => { wss.close(() => resolve(undefined)); });

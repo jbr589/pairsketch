@@ -4,10 +4,11 @@ import {
 import type { ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { decodeDataUrl, imageNameOf, inspectImage, liveImages } from '../../src/scene/index.mjs';
+import { drawBoard, imagesIn, regionToShow } from './logic/board-picture';
 import { changedIds, dropFrames, filterOutgoing, keptIds, prepareIncoming, shouldSendUpdate } from './logic/edits.mjs';
 import { imageStep, pastedPictures, refusalText, unbindFrom, unsavedText, uploadOutcome } from './logic/images.mjs';
 import { isShowable, PictureRefusal, textBesideImages, toDataUrl, treatPicture, type Bytes } from './logic/pictures';
-import { fetchImage, getToken, postImage, rejectToken, type AuthState } from './session';
+import { fetchImage, getToken, postImage, postView, rejectToken, type AuthState } from './session';
 
 // Destructured once, so the JSX below stays short and free of member chains.
 const { OPEN: SOCKET_OPEN } = WebSocket;
@@ -25,12 +26,22 @@ interface SceneMessage {
   locked?: boolean;
 }
 
+/** An agent wants to see the board: all of it, or what is around these elements. */
+interface ViewMessage {
+  type: 'view';
+  slug: string;
+  id: string;
+  around?: string[];
+}
+
 /** What the page keeps between renders without ever rendering it. */
 interface Mutable {
   api: ExcalidrawImperativeAPI | null;
   /** True once the Excalidraw API is there and one tick has passed. */
   ready: boolean;
-  queue: SceneMessage[];
+  queue: Array<SceneMessage | ViewMessage>;
+  /** Requests for a picture of the board, until the next render. */
+  asked: ViewMessage[];
   /** Version stamps of the scene as last applied or sent, by id; never live element objects. */
   baseline: Map<string, Elem>;
   /** Ids of the elements that the server has in the file. */
@@ -47,7 +58,7 @@ interface Mutable {
   stored: Set<string>;
   /** Pictures that came from the server, and those being asked for. */
   served: Set<string>;
-  loading: Set<string>;
+  loading: Map<string, Promise<void>>;
   /** Names of the pictures already treated: the editor may be given them as they are. */
   treated: Set<string>;
   /** Persistent appState keys as last applied or sent. */
@@ -66,12 +77,20 @@ const PICTURE_RETRY_MS = 4_000;
 const PICTURE_TIMEOUT_MS = 30_000;
 const UPLOAD_RETRY_MS = 2_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
+/** For the picture of the board that an agent asks for: the wait for the images, and between two tries for them. */
+const VIEW_IMAGES_MS = 5_000;
+const VIEW_RETRY_MS = 500;
+const VIEW_TIMEOUT_MS = 15_000;
+/** Longest list, in characters, of the images that are drawn without their picture: it goes in a header. */
+const VIEW_MISSING_LENGTH = 1_000;
 /** Between two tries to open a board whose file is away, or is not a scene. */
 const SUBSCRIBE_RETRY_MS = 2_000;
 
 const LOCKED_TEXT = 'The picture was not added: the board is locked.';
 const ADDRESS_TEXT = 'The address of an image was left out of the paste: copy the picture itself to add it.';
 const notAdded = (reason: string) => `The picture was not added: ${reason}.`;
+
+const pause = (ms: number): Promise<void> => new Promise((done) => window.setTimeout(done, ms));
 
 const stamp = ({ id, version, versionNonce, index }: Elem): Elem => ({ id, version, versionNonce, index });
 
@@ -140,11 +159,14 @@ export function BoardView({ slug }: { slug: string }) {
   const [unsaved, setUnsaved] = useState(0);
   /** Why a picture was not added, until the user dismisses it or adds another one. */
   const [notice, setNotice] = useState<string | null>(null);
+  /** Requests for a picture received so far: each one makes a render, after which it is answered. */
+  const [asks, setAsks] = useState(0);
 
   const state = useRef<Mutable>({
     api: null,
     ready: false,
     queue: [],
+    asked: [],
     baseline: new Map(),
     known: new Set(),
     inFlight: new Map(),
@@ -152,7 +174,7 @@ export function BoardView({ slug }: { slug: string }) {
     uploads: new Map(),
     stored: new Set(),
     served: new Set(),
-    loading: new Set(),
+    loading: new Map(),
     treated: new Set(),
     knownState: {},
     locked: false,
@@ -173,7 +195,7 @@ export function BoardView({ slug }: { slug: string }) {
       busy: new Set([pendingImageElementId, newElement?.id]),
       stored,
       served,
-      loading,
+      loading: new Set(loading.keys()),
       files: (excalidraw as ExcalidrawImperativeAPI).getFiles(),
     });
   }, []);
@@ -313,9 +335,8 @@ export function BoardView({ slug }: { slug: string }) {
     const files = excalidraw.getFiles();
     for (const { id, fileId } of liveImages(excalidraw.getSceneElements()) as Elem[]) {
       if (typeof fileId !== 'string' || Object.hasOwn(files, fileId) || m.loading.has(fileId) || !m.known.has(id)) continue;
-      m.loading.add(fileId);
       // A failure is not told: the next round tries again.
-      void load(fileId).catch(() => {}).finally(() => m.loading.delete(fileId));
+      m.loading.set(fileId, load(fileId).catch(() => {}).finally(() => m.loading.delete(fileId)));
     }
   }, [slug]);
 
@@ -328,6 +349,46 @@ export function BoardView({ slug }: { slug: string }) {
       document.removeEventListener('visibilitychange', loadPictures);
     };
   }, [loadPictures]);
+
+  /**
+   * Makes the picture of the board that an agent asked for, and gives it to the server. Waits a
+   * little for the images that the page does not have yet, then draws without them and names them.
+   */
+  const answerView = useCallback(
+    async ({ id, around }: ViewMessage) => {
+      const m = state.current;
+      const { api: excalidraw, socket } = m;
+      if (excalidraw === null) return;
+      const look = () => {
+        const elements = structuredClone(excalidraw.getSceneElements()) as unknown as Elem[];
+        const region = regionToShow(elements, around);
+        const files = excalidraw.getFiles();
+        const missing = imagesIn(elements, region).filter(({ fileId }) => typeof fileId !== 'string' || !Object.hasOwn(files, fileId));
+        return { elements, region, files, missing };
+      };
+      try {
+        const deadline = performance.now() + VIEW_IMAGES_MS;
+        const left = () => Math.max(0, deadline - performance.now());
+        const isComing = () => look().missing.some(({ fileId }) => typeof fileId === 'string');
+        while (left() > 0 && isComing()) {
+          loadPictures();
+          await Promise.race([Promise.all(m.loading.values()), pause(left())]);
+          if (isComing()) await pause(Math.min(VIEW_RETRY_MS, left()));
+        }
+        const { elements, region, files, missing: images } = look();
+        const { bytes, ...placement } = await drawBoard(elements, region, files, excalidraw.getAppState().viewBackgroundColor);
+        const missing = images.map((image) => image['id']);
+        let length = 0;
+        const named = missing.filter((name) => (length += name.length) <= VIEW_MISSING_LENGTH);
+        const status = await postView(id, { ...placement, missing: named, missingCount: missing.length }, bytes, AbortSignal.timeout(VIEW_TIMEOUT_MS));
+        if (status === 200) return;
+      } catch {
+        // Told below, as an answer that was not taken: the server then waits for the other tabs only.
+      }
+      if (socket !== null && socket.readyState === SOCKET_OPEN) socket.send(JSON.stringify({ type: 'view-failed', id }));
+    },
+    [loadPictures],
+  );
 
   /** Applies one received scene; never part of the undo history, never moves the viewport. */
   const applyScene = useCallback(
@@ -409,6 +470,26 @@ export function BoardView({ slug }: { slug: string }) {
     [flushUpdate, loadPictures, scheduleUpdate],
   );
 
+  /** What the server says about the board, in the order it says it. */
+  const receive = useCallback(
+    (message: SceneMessage | ViewMessage) => {
+      const m = state.current;
+      if (!m.ready) m.queue.push(message);
+      else if (message.type === 'scene') applyScene(message);
+      else {
+        m.asked.push(message);
+        setAsks((count) => count + 1);
+      }
+    },
+    [applyScene],
+  );
+
+  // The editor has the background of a scene at its next render only, not at once like the elements:
+  // a picture is made after the render that has all that came before the request.
+  useEffect(() => {
+    for (const message of state.current.asked.splice(0)) void answerView(message);
+  }, [asks, answerView]);
+
   // The API is there: let one tick pass before the first scene (the component is still mounting).
   useEffect(() => {
     if (api === null) return undefined;
@@ -418,10 +499,10 @@ export function BoardView({ slug }: { slug: string }) {
     m.knownState = { viewBackgroundColor: persistent.viewBackgroundColor, gridSize: persistent.gridSize };
     const timer = window.setTimeout(() => {
       m.ready = true;
-      for (const message of m.queue.splice(0)) applyScene(message);
+      for (const message of m.queue.splice(0)) receive(message);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [api, applyScene]);
+  }, [api, receive]);
 
   // The connection to the server: hello, subscribe, scenes in, updates out.
   useEffect(() => {
@@ -442,8 +523,9 @@ export function BoardView({ slug }: { slug: string }) {
       }
       if (message['type'] === 'scene' && message['slug'] === slug && Array.isArray(message['elements'])) {
         setAuth('ok');
-        if (m.ready) applyScene(message as SceneMessage);
-        else m.queue.push(message as SceneMessage);
+        receive(message as SceneMessage);
+      } else if (message['type'] === 'view' && message['slug'] === slug) {
+        receive(message as ViewMessage);
       } else if (message['type'] === 'saved' && message['slug'] === slug) {
         for (const [id, sequence] of m.inFlight) {
           if (sequence > message['seq']) continue;
@@ -503,7 +585,7 @@ export function BoardView({ slug }: { slug: string }) {
       m.socket?.close();
       m.socket = null;
     };
-  }, [slug, applyScene, countUnsaved]);
+  }, [slug, receive, countUnsaved]);
 
   /** Gives the editor a picture under the name of its bytes, and returns that name. */
   const giveToEditor = useCallback(async (bytes: Bytes): Promise<string> => {

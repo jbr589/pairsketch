@@ -4,7 +4,7 @@
 
 import { fileURLToPath } from 'node:url';
 
-const COMMANDS = new Set(['serve', 'new', 'add', 'lint', 'prune', 'export']);
+const COMMANDS = new Set(['serve', 'new', 'add', 'lint', 'prune', 'export', 'mcp']);
 
 const USAGE = `usage: pairsketch <command> [options]
 
@@ -15,6 +15,7 @@ commands:
   lint    check (or fix) scene files
   prune   remove the image files that a scene no longer uses
   export  export a scene as a flat SVG (--flat), its history as frames (--frames) or a complete copy (--full)
+  mcp     let an agent see the boards of a directory (MCP server over stdio)
 `;
 
 /**

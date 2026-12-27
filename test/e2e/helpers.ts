@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -29,6 +30,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { socketPathOf } from '../../src/server/socket.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const CLI = join(ROOT, 'src', 'cli', 'pairsketch.mjs');
@@ -340,12 +343,16 @@ export const test = base.extend<Fixtures>({
   },
   launch: async ({ dir }, use) => {
     const started: Server[] = [];
+    const sockets = new Set<string>();
     await use(async (extraArgs = [], boardsDir = dir) => {
       const server = await startServer(boardsDir, extraArgs);
       started.push(server);
+      sockets.add(await socketPathOf(realpathSync(boardsDir)));
       return server;
     });
     for (const server of started) await server.stop();
+    // A server that a test killed left its socket.
+    for (const socket of sockets) rmSync(socket, { force: true });
   },
 });
 
@@ -461,6 +468,46 @@ export async function colourAtCentre(page: Page, box: Elem): Promise<number[]> {
     const canvas = document.querySelector('canvas.static') as HTMLCanvasElement;
     return Array.from((canvas.getContext('2d') as CanvasRenderingContext2D).getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3));
   }, at);
+}
+
+export interface Pixels {
+  width: number;
+  height: number;
+  /** Red, green, blue and alpha of a pixel. */
+  at: (x: number, y: number) => number[];
+}
+
+/** Reads a PNG as a browser writes it: 8 bits, RGB or RGBA, not interlaced. */
+export function decodePng(bytes: Buffer): Pixels {
+  const [width, height] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)];
+  const channels = bytes[25] === 6 ? 4 : 3;
+  expect([bytes[24], bytes[28], [2, 6].includes(bytes[25])], 'an 8-bit RGB or RGBA picture, not interlaced').toEqual([8, 0, true]);
+  const parts: Buffer[] = [];
+  for (let at = 8; at < bytes.length; at += 12 + bytes.readUInt32BE(at)) {
+    if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') parts.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(parts));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i += 1) {
+      const left = i >= channels ? out[y * stride + i - channels] : 0;
+      const up = y > 0 ? out[(y - 1) * stride + i] : 0;
+      const corner = i >= channels && y > 0 ? out[(y - 1) * stride + i - channels] : 0;
+      const [a, b, c] = [Math.abs(up - corner), Math.abs(left - corner), Math.abs(left + up - 2 * corner)];
+      const paeth = a <= b && a <= c ? left : b <= c ? up : corner;
+      out[y * stride + i] = raw[y * (stride + 1) + 1 + i] + [0, left, up, (left + up) >> 1, paeth][filter];
+    }
+  }
+  return {
+    width,
+    height,
+    at: (x, y) => {
+      const from = (y * width + x) * channels;
+      return [...out.subarray(from, from + 3), channels === 4 ? out[from + 3] : 255];
+    },
+  };
 }
 
 export interface Given {

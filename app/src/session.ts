@@ -118,3 +118,18 @@ export async function postImage(slug: string, fileId: string, bytes: Uint8Array<
   });
   return response.status;
 }
+
+/**
+ * Gives the server the picture of a board that it asked for. What goes with it is in a header:
+ * where the corner is, the scale, and the images drawn without their picture.
+ * Resolves to the status of the answer.
+ */
+export async function postView(id: string, said: Record<string, unknown>, bytes: Blob, signal: AbortSignal): Promise<number> {
+  const response = await fetch(`/api/views/${id}`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'image/png', 'X-Pairsketch-View': encodeURIComponent(JSON.stringify(said)) },
+    body: bytes,
+    signal,
+  });
+  return response.status;
+}

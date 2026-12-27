@@ -9,6 +9,9 @@ import { sha256Hex } from './sha256.mjs';
 /** The limit of the editor, and of pairsketch: a picture of exactly this size is accepted. */
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
+/** The largest picture of a board that the page may make for an agent. */
+export const MAX_VIEW_BYTES = 3 * 1024 * 1024;
+
 /** Name of a picture: 1 to 100 letters, digits, `-` or `_`, then an extension in lower case. */
 export const IMAGE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}\.(png|jpg|jpeg|webp|gif)$/;
 
