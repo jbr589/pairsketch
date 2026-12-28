@@ -12,13 +12,11 @@ learn: the file is the canvas, and an agent draws in the file. The images of a b
 image files in a folder beside it. An optional [MCP server](#a-second-way-in-mcp) is a second way in:
 for an agent that has no file tools, and for any agent to see the board as a picture.
 
-![A user draws a rectangle and writes "draw me something" in it; an agent reads the request in the file, erases it and draws a scene inside the rectangle; the user then leaves a note, "make the roof a triangle", and a second agent session redraws the roof](docs/demo.gif)
+![A whale under a full moon, a lighthouse on its back, drawn shape by shape on a pairsketch board while the caption names each step](docs/demo.gif)
 
-*The user side is scripted in the browser (Playwright, real gestures, real time). The agent side
-is two real agent sessions, each given only the board file path and this documentation: the
-first draws, the second answers the user's note. Both, and the short pause between the two
-requests, are sped up 2× (about 71 seconds shown in 35). Nothing is pre-drawn; the clock shows
-the real elapsed time.*
+*An agent (GPT-6.3 Astra) composed this drawing beforehand, checking its own previews. Here its
+steps are replayed into the board file, and the open page follows. Two touch-ups since: the title
+is translated, and the waves stop at the edge of the picture.*
 
 ## Install
 
@@ -32,7 +30,8 @@ npm install --global @jbr589/pairsketch
 Nothing has to be cloned or built: the package carries the compiled browser application. To try
 it without installing anything, `npx` downloads and runs it, as in the next section. The pure
 scene and export functions are importable too (`@jbr589/pairsketch/scene`,
-`@jbr589/pairsketch/server`, `@jbr589/pairsketch/export`).
+`@jbr589/pairsketch/export`). So is the server of `serve` (`@jbr589/pairsketch/server`): once
+started, it opens a port, and reads, writes and watches the board files.
 
 ## Quick start
 
@@ -80,7 +79,7 @@ canvas, and the agent draws through a protocol. pairsketch goes the other way:
 
 The two other projects are good at what they set out to do; pairsketch simply takes the other side
 of the same problem: the file is the canvas, for its MCP server too, which draws in that file and
-keeps nothing of its own. The facts about the other two were checked on 2026-12-09 and may have
+keeps nothing of its own. The facts about the other two were checked on 2026-12-27 and may have
 changed since.
 
 ## A second way in (MCP)
@@ -96,7 +95,8 @@ The file is the canvas, and an agent with file tools needs nothing else to draw.
 pairsketch mcp --dir ./boards
 ```
 
-The agent's harness starts this command itself. In Claude Code, once for you:
+The agent's harness starts this command itself. In Claude Code, for you alone, in the project where you
+run this command:
 
 ```sh
 claude mcp add pairsketch -- npx -y @jbr589/pairsketch mcp --dir "$PWD/boards"
@@ -138,10 +138,10 @@ Four write in the file of a board, with `pairsketch serve` running or not:
 - `erase_elements` (`slug`, `ids`): erases elements, each with its label. The arrows that ended there
   stay, no longer bound, and so does what was in an erased frame.
 
-A call takes 1 to 100 items and does all of them, or none: when one is refused, the answer names it and
-nothing is written. The answer also says what `pairsketch lint` finds on the elements that were
-touched. These tools add no image and draw no frame and no free line: that is for
-[`pairsketch add ... image`](#command-line), the file, or the human.
+A call of `add_elements`, `change_elements` or `erase_elements` takes 1 to 100 items and does all of
+them, or none: when one is refused, the answer names it and nothing is written. The answer also says
+what `pairsketch lint` finds on the elements that were touched. These tools add no image and draw no
+frame and no free line: that is for [`pairsketch add ... image`](#command-line), the file, or the human.
 
 All but `view_board` need nothing else. **`view_board` sees a board only while it is open in
 a browser**: `pairsketch serve` must run on the same directory, and the open tab makes the picture.
@@ -280,9 +280,10 @@ digits, `-` or `_`, the first one a letter or a digit, then `.png`, `.jpg`, `.jp
 
 - **A file never changes under its name.** An open page keeps the picture it has for a name, so a
   changed picture takes a new name.
-- **On the page**, a picture is drawn again, at most 1440 px wide or high, and its name comes from
-  its bytes: the same picture added twice makes one file. A GIF becomes a still PNG, without its
-  animation. One picture is added at a time.
+- **On the page**, a picture file is drawn again, at most 1440 px wide or high, and its name comes
+  from its bytes: the same picture added twice makes one file. A GIF file becomes a still PNG,
+  without its animation. Picture files are added one at a time; a pasted piece of drawing can bring
+  several images at once, with their bytes unchanged.
 - **While a picture is on its way**, the page says "1 image not saved yet"; the image goes to the
   drawing once its file is there, also after a cut connection. When the drawing cannot be written
   for a moment, the page says why, and what you did is kept and written once it can be. Do not
@@ -328,8 +329,10 @@ pairsketch mcp   --dir <dir>
   default); `--no-watch` keeps only the polling, for network shares and similar. `--locked`
   starts the browser in read-only mode (a toggle in the interface unlocks it).
 - `add`: new ids are readable, the new element's order key follows the last one, a label is bound
-  to its shape on both sides, and an arrow is bound to both ends. Text widths use the generation
-  factors (0.72 per upper-case character, 0.64 otherwise, times the font size).
+  to its shape on both sides, and an arrow is bound to both ends. The width of a text is estimated
+  from its widest line: each character counts 0.72 times the font size when the whole text has no
+  lower-case letter, 0.64 otherwise, and a character from U+2E80 up (East Asian scripts, most emoji)
+  counts one font size.
 - `add ... image`: copies the picture to `<slug>.images/`, bytes unchanged, then adds the element.
   The name comes from the source file; when other bytes have it, it gets a suffix (`shot-2.png`),
   and the same bytes are reused. Without a size, the image has the one of the picture, its longest
@@ -358,7 +361,7 @@ standard error, prefixed `pairsketch: export:`, and never changes the exit code.
 same scene give the same bytes.
 
 `pairsketch export --frames <file> --out <json-file>` writes the history of a board kept in
-git as a list of frames, one per readable version, without author, date, message or hash, and without the edit time (`updated`), link or custom data of an element.
+git as a list of frames, one per readable version that changes an exported element, without author, date, message or hash, and without the edit time (`updated`), link or custom data of an element.
 
 `pairsketch export --full <file>` writes a complete copy of the drawing, with the pictures its
 live images use inside, in `files`: one file, to send or to open in Excalidraw. It goes to
@@ -425,7 +428,7 @@ of a human and an agent sharing a file (the visual of the project). They pass
 npx @jbr589/pairsketch lint --check boards/
 ```
 
-## Limits (version 0.1)
+## Limits (version 0.2)
 
 - Images are PNG, JPEG, WebP or GIF, of 4 MiB at most; no SVG. `export --flat`, `export --frames`
   and the replay page leave them out.

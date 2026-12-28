@@ -27,17 +27,17 @@ describe('package.json: identity', () => {
     assert.equal(Object.hasOwn(manifest, 'private'), false, `"private": ${JSON.stringify(manifest['private'])} must be removed`);
   });
 
-  test('the name is @jbr589/pairsketch and the version is 0.1.1', async () => {
+  test('the name is @jbr589/pairsketch and the version is 0.2.0', async () => {
     const manifest = await readPackage();
     assert.equal(manifest.name, '@jbr589/pairsketch');
-    assert.equal(manifest.version, '0.1.1');
+    assert.equal(manifest.version, '0.2.0');
   });
 
   test('the first section of the changelog is the version of the manifest, dated', async () => {
     const manifest = await readPackage();
     const first = /^## \[([^\]]+)\](.*)$/m.exec(await readChangelog());
     assert.ok(first, 'CHANGELOG.md has no "## [version]" section');
-    assert.equal(first[1], '0.1.1', `the first section is [${first[1]}], not the release`);
+    assert.equal(first[1], '0.2.0', `the first section is [${first[1]}], not the release`);
     assert.equal(first[1], manifest.version);
     assert.match(first[2], /^ - \d{4}-\d{2}-\d{2}$/, `the first section heading must carry the release date, found "${first[2]}"`);
   });
